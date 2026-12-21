@@ -109,7 +109,8 @@ h1 .ml {
   font-weight: 500;
 }
 
-.modes {
+.levels,
+.chips {
   display: flex;
   background: #33261b;
   border: 1px solid #4a3828;
@@ -118,7 +119,8 @@ h1 .ml {
   gap: 3px;
 }
 
-.modes button {
+.levels button,
+.chips button {
   flex: 1;
   min-height: 44px;
   border: 0;
@@ -131,7 +133,8 @@ h1 .ml {
   cursor: pointer;
 }
 
-.modes button[aria-pressed='true'] {
+.levels button[aria-pressed='true'],
+.chips button[aria-pressed='true'] {
   background: var(--cream);
   color: var(--ink);
 }
@@ -139,7 +142,7 @@ h1 .ml {
 .board-wrap {
   position: relative;
   /* Keep controls reachable without scrolling on short desktop windows. */
-  width: min(100%, max(280px, calc(100dvh - 390px)));
+  width: min(100%, max(280px, calc(100dvh - 500px)));
   margin: 0 auto;
   border-radius: 18px;
   overflow: hidden;
@@ -262,7 +265,8 @@ button:focus-visible {
 /* Gold is too light on cream surfaces; use ink there. */
 .banner button:focus-visible,
 .card button:focus-visible,
-.modes button[aria-pressed='true']:focus-visible {
+.levels button[aria-pressed='true']:focus-visible,
+.chips button[aria-pressed='true']:focus-visible {
   outline-color: var(--ink);
 }
 
@@ -360,4 +364,26 @@ canvas#board:focus-visible {
   .pressure > div {
     transition: none;
   }
+}
+
+.levels button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.skip-toss {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  min-height: 44px;
+  min-width: 44px;
+  border-radius: 10px;
+  border: 1px solid rgba(242, 237, 227, 0.5);
+  background: rgba(36, 26, 19, 0.82);
+  color: var(--cream);
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding: 0 14px;
 }

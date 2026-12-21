@@ -1,1 +1,18 @@
-{"description":"Eerkkil Kali — Kerala coconut-leaf pick-up-sticks browser game","devDependencies":{"typescript":"^5.7.0","vite":"^6.0.0","vitest":"^3.0.0"},"name":"eerkkil-kali","private":true,"scripts":{"build":"tsc --noEmit && vite build","dev":"vite","preview":"vite preview","test":"vitest run"},"type":"module","version":"1.0.0"}
+{
+  "description": "Eerkkil Kali \u2014 Kerala coconut-leaf pick-up-sticks browser game",
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0",
+    "vitest": "^3.0.0"
+  },
+  "name": "eerkkil-kali",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "type": "module",
+  "version": "2.0.0"
+}

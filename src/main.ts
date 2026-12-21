@@ -1,25 +1,28 @@
 import './style.css';
 import { GameAudio } from './audio';
 import { crossingsFor, distanceToStick, type Pt } from './game/geometry';
-import { evaluateDrag, FOUL_THRESHOLD, type DragEvaluation } from './game/extraction';
+import { evaluatePose, MAX_LIFT, type PoseEvaluation } from './game/extraction';
 import { generatePile } from './game/generator';
-import type { Mode, Stick } from './game/types';
+import { LEVELS, levelDef } from './game/levels';
+import { restPose, type Pose, type Stick } from './game/types';
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
   <header>
     <div>
       <h1>Eerkkil Kali <span class="ml" lang="ml">ഈർക്കിൽ കളി</span></h1>
-      <p class="tagline">Raaniyum Makkalum — slide each eerkkil free. Move another and… anangi!</p>
+      <p class="tagline">Raaniyum Makkalum — slide, pivot or lift each eerkkil free. Move another and… anangi!</p>
     </div>
     <div style="display:flex;gap:6px">
       <button class="icon-btn" id="helpBtn" aria-label="How to play">?</button>
       <button class="icon-btn" id="muteBtn" aria-pressed="false">Sound on</button>
     </div>
   </header>
-  <div class="modes" role="group" aria-label="Game mode">
-    <button id="modeClassic" aria-pressed="true">Classic 300</button>
-    <button id="modeChildhood" aria-pressed="false">Childhood 1+10</button>
+  <div class="levels" role="group" aria-label="Level">
+    ${LEVELS.map(
+      (l) =>
+        `<button id="levelBtn${l.level}" aria-pressed="false" aria-label="Level ${l.level}, pass at ${l.passTarget} points">L${l.level}</button>`,
+    ).join('')}
   </div>
   <div class="scorebar">
     <div class="stat"><span class="label" id="scoreLabel">Score</span><span class="value" id="scoreVal">0 <small>/ 300</small></span></div>
@@ -27,18 +30,26 @@ app.innerHTML = `
     <div class="stat"><span class="label">Best</span><span class="value" id="bestVal">—</span></div>
   </div>
   <div class="board-wrap">
-    <canvas id="board" tabindex="0" role="img" aria-label="Pile of eerkkil sticks. Tap a stick to select it, then drag along its length to slide it free."></canvas>
+    <canvas id="board" tabindex="0" role="img" aria-label="Pile of eerkkil sticks. Tap a stick to select it, then drag to slide, pivot or lift it free without moving another stick."></canvas>
+    <button id="skipTossBtn" class="skip-toss" hidden>Skip toss</button>
     <div class="banner" id="banner" role="alertdialog" aria-labelledby="bannerTitle">
       <h2 id="bannerTitle"></h2>
       <p id="bannerText"></p>
       <div class="row">
+        <button id="nextLevelBtn" hidden>Next level</button>
         <button id="retryBtn">Retry same pile</button>
         <button id="newTossBtn" class="secondary">New toss</button>
       </div>
     </div>
   </div>
   <div class="pressure" id="pressure" role="meter" aria-label="Pressure on crossing sticks" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="pressureFill"></div></div>
-  <p class="hint" id="hint">Tap a stick to select it, then drag an end along its length.</p>
+  <p class="hint" id="hint">Tap a stick to select it, then drag it free.</p>
+  <div class="chips" role="group" aria-label="Maneuver">
+    <button id="chipAuto" aria-pressed="true">Auto</button>
+    <button id="chipSlide" aria-pressed="false">Slide</button>
+    <button id="chipPivot" aria-pressed="false">Pivot</button>
+    <button id="chipLift" aria-pressed="false">Lift</button>
+  </div>
   <div class="controls">
     <button id="cycleBtn">Next stick</button>
     <button id="pryBtn" disabled>Pry</button>
@@ -62,10 +73,11 @@ app.innerHTML = `
       <h2 id="tutorialTitle">How to play</h2>
       <ol>
         <li><b>Tap</b> an eerkkil to select it. Use <b>Next stick</b> when sticks overlap.</li>
-        <li><b>Drag an end along its length</b> to slide it out of the pile. Direction matters — crossings should slip off the trailing end.</li>
-        <li>Watch the <b>pressure bar</b>: if a crossing stick moves too far — <b>anangi!</b> — the turn ends. Drag back to cancel safely.</li>
-        <li>After your first take, <b>Pry</b> lifts you over one crossing with a taken stick.</li>
-        <li><b>Keyboard:</b> focus the board, then <b>N</b> next stick, <b>←/→</b> slide along the stick, <b>P</b> pry, <b>Esc</b> cancel.</li>
+        <li><b>Drag it free</b> — along its length to <b>slide</b>, sideways from an end to <b>pivot</b> it around the other end, or drag an end <b>up to lift</b> it, then pull. Grab the middle to move it at any angle. The <b>Auto / Slide / Pivot / Lift</b> chips force one maneuver; the step buttons nudge it.</li>
+        <li>Lifting an end that has sticks resting on it pushes those sticks — lift the end that is on top, and lift gently. Watch the <b>pressure bar</b>: if a crossing stick moves too far — <b>anangi!</b> — the turn ends. Drag back or release to cancel safely.</li>
+        <li><b>Pry</b> uses a taken stick to lift you over one crossing (the rest still count). Higher levels limit pry uses.</li>
+        <li>Reach the level's <b>pass score</b> in one toss to unlock the next level. 300 is a perfect clear.</li>
+        <li><b>Keyboard:</b> focus the board, then <b>N</b> next stick, <b>←/→</b> slide, <b>Q/E</b> pivot, <b>W/S</b> lift/lower end, <b>1–4</b> maneuver chips, <b>P</b> pry, <b>Esc</b> cancel.</li>
       </ol>
       <div class="row">
         <button id="tutorialStart">Start playing</button>
@@ -84,8 +96,18 @@ const banner = $('banner');
 const audio = new GameAudio();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+type Chip = 'auto' | 'slide' | 'pivot' | 'lift';
+type AnimKind = 'toss' | 'retry';
+
+interface Anim {
+  kind: AnimKind;
+  start: number;
+  whooshPlayed: boolean;
+  landed: Set<number>;
+}
+
 interface GameState {
-  mode: Mode;
+  level: number;
   seed: string;
   sticks: Stick[];
   selectedId: number | null;
@@ -94,33 +116,68 @@ interface GameState {
   gameOver: boolean;
   foulId: number | null;
   pryArmed: boolean;
-  dragDir: 1 | -1;
-  dragProgress: number;
-  evaluation: DragEvaluation | null;
-  scatterStart: number;
+  pryUsesUsed: number;
+  passed: boolean;
+  chip: Chip;
+  grabEnd: 1 | -1;
+  pose: Pose | null;
+  evaluation: PoseEvaluation | null;
+  anim: Anim | null;
 }
 
 let state: GameState;
-let pointer: { id: number; start: Pt; dragging: boolean } | null = null;
+let pointer: {
+  id: number;
+  start: Pt;
+  dragging: boolean;
+  grabAlong: number;
+  basePose: Pose;
+  intent: 'slide' | 'pivot' | 'lift' | 'free' | null;
+} | null = null;
 let lastTap: Pt | null = null;
 let warnedThisDrag = false;
 
-function bestKey(mode: Mode): string {
-  return `eerkkil-best-${mode}`;
+// ---------- Persistence ----------
+
+// v1 per-mode bests are obsolete in Classic-only v2.
+localStorage.removeItem('eerkkil-best-classic');
+localStorage.removeItem('eerkkil-best-childhood');
+
+function unlockedLevel(): number {
+  const v = Number(localStorage.getItem('eerkkil-unlocked') ?? '1');
+  return Math.max(1, Math.min(LEVELS.length, Number.isFinite(v) ? v : 1));
 }
-function getBest(mode: Mode): number | null {
-  const v = localStorage.getItem(bestKey(mode));
+function bestKey(level: number): string {
+  return `eerkkil-best-level-${level}`;
+}
+function getBest(level: number): number | null {
+  const v = localStorage.getItem(bestKey(level));
   return v === null ? null : Number(v);
 }
 function recordBest(): void {
-  const best = getBest(state.mode);
-  if (best === null || state.score > best) localStorage.setItem(bestKey(state.mode), String(state.score));
+  const best = getBest(state.level);
+  if (best === null || state.score > best) {
+    localStorage.setItem(bestKey(state.level), String(state.score));
+  }
+  if (state.score >= 300) localStorage.setItem(`eerkkil-perfect-level-${state.level}`, '1');
+}
+function checkPass(): void {
+  const def = levelDef(state.level);
+  if (!state.passed && state.score >= def.passTarget) {
+    state.passed = true;
+    if (state.level < LEVELS.length && unlockedLevel() < state.level + 1) {
+      localStorage.setItem('eerkkil-unlocked', String(state.level + 1));
+    }
+    announce(`Level ${state.level} passed with ${state.score} points.`);
+  }
 }
 
-function newGame(mode: Mode, seed: string): void {
-  const pile = generatePile(mode, seed);
+// ---------- Game flow ----------
+
+function newGame(level: number, seed: string, animKind: AnimKind | null): void {
+  const pile = generatePile(level, seed);
   state = {
-    mode,
+    level,
     seed,
     sticks: pile.sticks,
     selectedId: null,
@@ -129,31 +186,32 @@ function newGame(mode: Mode, seed: string): void {
     gameOver: false,
     foulId: null,
     pryArmed: false,
-    dragDir: 1,
-    dragProgress: 0,
+    pryUsesUsed: 0,
+    passed: false,
+    chip: state?.chip ?? 'auto',
+    grabEnd: 1,
+    pose: null,
     evaluation: null,
-    scatterStart: performance.now(),
+    anim:
+      animKind && !reducedMotion
+        ? { kind: animKind, start: performance.now(), whooshPlayed: false, landed: new Set() }
+        : null,
   };
+  localStorage.setItem('eerkkil-level', String(level));
   banner.classList.remove('show');
-  $('modeClassic').setAttribute('aria-pressed', String(mode === 'classic'));
-  $('modeChildhood').setAttribute('aria-pressed', String(mode === 'childhood'));
-  $('scoreLabel').textContent = mode === 'classic' ? 'Score' : 'Cleared';
+  const def = levelDef(level);
+  $('scoreLabel').textContent = `Score · pass ${def.passTarget}`;
   setHint(
-    mode === 'classic'
-      ? 'The queen is under the pile. Tap a stick, then drag an end along its length.'
-      : 'Clear the 10 tossed eerkkils without moving the base stick.',
+    `Level ${level}: reach ${def.passTarget} in one toss. The queen is under the pile — tap a stick, then slide, pivot or lift it free.`,
   );
-  audio.scatter(state.sticks.length);
+  syncLevels();
+  syncChips();
   syncUi();
   requestAnimationFrame(draw);
 }
 
 function selected(): Stick | null {
   return state.sticks.find((s) => s.id === state.selectedId && !s.taken) ?? null;
-}
-
-function collectibleTotal(): number {
-  return state.sticks.filter((s) => s.kind !== 'base').length;
 }
 
 function setHint(text: string): void {
@@ -169,105 +227,164 @@ function describe(stick: Stick): string {
       ? 'Queen (Raaniyum Makkalum)'
       : stick.kind === 'medium'
         ? 'Medium stick'
-        : stick.kind === 'base'
-          ? 'Base stick'
-          : 'Small stick';
+        : 'Small stick';
   const crossings = crossingsFor(stick, state.sticks);
   const above = crossings.filter((c) => c.otherAbove).length;
-  const pts = state.mode === 'classic' ? ` · ${stick.points} pts` : '';
-  return `${name}${pts} · ${crossings.length} crossing${crossings.length === 1 ? '' : 's'} (${above} on top). Drag an end along its length.`;
+  return `${name} · ${stick.points} pts · ${crossings.length} crossing${crossings.length === 1 ? '' : 's'} (${above} on top). Drag to slide, pivot or lift it free.`;
+}
+
+function pryAvailable(): boolean {
+  const def = levelDef(state.level);
+  if (state.gameOver) return false;
+  if (def.pryNeedsFirstTake && state.takenCount === 0) return false;
+  return state.pryUsesUsed < def.pryMaxUses;
+}
+
+function syncLevels(): void {
+  const unlocked = unlockedLevel();
+  for (const def of LEVELS) {
+    const btn = $(`levelBtn${def.level}`) as HTMLButtonElement;
+    const locked = def.level > unlocked;
+    const perfect = localStorage.getItem(`eerkkil-perfect-level-${def.level}`) === '1';
+    btn.disabled = locked;
+    btn.setAttribute('aria-pressed', String(state.level === def.level));
+    btn.textContent = locked ? `L${def.level} 🔒` : perfect ? `L${def.level} ★` : `L${def.level}`;
+    btn.setAttribute(
+      'aria-label',
+      locked
+        ? `Level ${def.level}, locked. Pass level ${def.level - 1} at ${levelDef(def.level - 1).passTarget} points to unlock.`
+        : `Level ${def.level}, pass at ${def.passTarget} points${perfect ? ', perfect clear achieved' : ''}`,
+    );
+  }
+}
+
+const CHIP_BUTTONS: Record<Chip, string> = {
+  auto: 'chipAuto',
+  slide: 'chipSlide',
+  pivot: 'chipPivot',
+  lift: 'chipLift',
+};
+function syncChips(): void {
+  for (const [chip, id] of Object.entries(CHIP_BUTTONS)) {
+    $(id).setAttribute('aria-pressed', String(state.chip === chip));
+  }
+  const labels: Record<Chip, [string, string]> = {
+    auto: ['Slide ◀', 'Slide ▶'],
+    slide: ['Slide ◀', 'Slide ▶'],
+    pivot: ['Pivot ↺', 'Pivot ↻'],
+    lift: ['Lower ▼', 'Lift ▲'],
+  };
+  $('stepBackBtn').textContent = labels[state.chip][0];
+  $('stepFwdBtn').textContent = labels[state.chip][1];
 }
 
 function syncUi(): void {
-  const total = state.mode === 'classic' ? 300 : 10;
-  $('scoreVal').innerHTML = `${state.score} <small>/ ${total}</small>`;
-  $('takenVal').innerHTML = `${state.takenCount} <small>/ ${collectibleTotal()}</small>`;
-  const best = getBest(state.mode);
-  $('bestVal').textContent = best === null ? '—' : String(best);
+  const def = levelDef(state.level);
+  $('scoreVal').innerHTML = `${state.score} <small>/ 300</small>`;
+  $('takenVal').innerHTML = `${state.takenCount} <small>/ 13</small>`;
+  const best = getBest(state.level);
+  const perfect = localStorage.getItem(`eerkkil-perfect-level-${state.level}`) === '1';
+  $('bestVal').textContent = best === null ? '—' : perfect ? `${best} ★` : String(best);
   const sel = selected();
-  ($('pryBtn') as HTMLButtonElement).disabled = !(sel && state.takenCount > 0 && !state.gameOver);
-  $('pryBtn').classList.toggle('armed', state.pryArmed);
-  $('pryBtn').textContent = state.pryArmed ? 'Pry armed' : 'Pry';
+  const pryBtn = $('pryBtn') as HTMLButtonElement;
+  pryBtn.disabled = !(sel && pryAvailable());
+  pryBtn.classList.toggle('armed', state.pryArmed);
+  const pryLeft =
+    def.pryMaxUses === Infinity ? '' : ` (${Math.max(0, def.pryMaxUses - state.pryUsesUsed)} left)`;
+  pryBtn.textContent = state.pryArmed ? `Pry armed${pryLeft}` : `Pry${pryLeft}`;
   ($('stepBackBtn') as HTMLButtonElement).disabled = !sel || state.gameOver;
   ($('stepFwdBtn') as HTMLButtonElement).disabled = !sel || state.gameOver;
-  ($('cancelBtn') as HTMLButtonElement).disabled = state.gameOver || state.dragProgress <= 0;
+  ($('cancelBtn') as HTMLButtonElement).disabled = state.gameOver || state.pose === null;
   ($('cycleBtn') as HTMLButtonElement).disabled = state.gameOver;
   const pressure = state.evaluation
-    ? Math.min(1, state.evaluation.maxDisplacement / FOUL_THRESHOLD)
+    ? Math.min(1, state.evaluation.maxDisplacement / def.foulBudget)
     : 0;
   $('pressureFill').style.width = `${pressure * 100}%`;
   $('pressure').setAttribute('aria-valuenow', String(Math.round(pressure * 100)));
   $('pressure').classList.toggle('hot', pressure > 0.65);
+  ($('skipTossBtn') as HTMLButtonElement).hidden = !(state.anim && state.anim.kind === 'toss');
 }
 
 function endTurn(title: string, text: string): void {
   state.gameOver = true;
+  state.pose = state.evaluation?.pose ?? state.pose;
   recordBest();
   $('bannerTitle').textContent = title;
   $('bannerText').textContent = text;
+  const nextBtn = $('nextLevelBtn') as HTMLButtonElement;
+  nextBtn.hidden = !(state.passed && state.level < LEVELS.length);
   banner.classList.add('show');
   setHint('Turn over — retry the same pile or take a new toss.');
   announce(`${title} ${text}`);
-  $('retryBtn').focus({ preventScroll: true });
+  (nextBtn.hidden ? $('retryBtn') : nextBtn).focus({ preventScroll: true });
+  syncLevels();
   syncUi();
   draw();
+}
+
+function consumePryIfUsed(): void {
+  if (state.pryArmed && state.evaluation?.pryOtherId !== null && state.evaluation) {
+    state.pryUsesUsed++;
+  }
+  state.pryArmed = false;
 }
 
 function collect(stick: Stick): void {
+  consumePryIfUsed();
   stick.taken = true;
   state.takenCount++;
-  state.score += state.mode === 'classic' ? stick.points : 1;
+  state.score += stick.points;
   state.selectedId = null;
-  state.dragProgress = 0;
+  state.pose = null;
   state.evaluation = null;
-  state.pryArmed = false;
+  warnedThisDrag = false;
   audio.collect();
-  announce(
-    state.mode === 'classic'
-      ? `Took the ${stick.kind} stick for ${stick.points} points. Score ${state.score}.`
-      : `Cleared ${state.score} of 10.`,
-  );
-  if (state.takenCount >= collectibleTotal()) {
+  checkPass();
+  announce(`Took the ${stick.kind} stick for ${stick.points} points. Score ${state.score}.`);
+  if (state.takenCount >= 13) {
     endTurn(
-      state.mode === 'classic' ? 'Perfect — 300! 🎉' : 'All 10 cleared! 🎉',
-      state.mode === 'classic'
-        ? 'The queen and all her children, without a single anangi.'
-        : 'Every tossed eerkkil cleared and the base never moved.',
+      'Perfect — 300! 🎉',
+      state.level < LEVELS.length
+        ? 'The queen and all her children, without a single anangi. Next level unlocked.'
+        : 'The queen and all her children, without a single anangi. Every level cleared.',
     );
     return;
   }
-  setHint('Clean take. Pick the next one.');
+  setHint(state.passed ? 'Level passed — keep going for a perfect 300.' : 'Clean take. Pick the next one.');
   syncUi();
   draw();
 }
 
-function foul(stick: Stick, ev: DragEvaluation): void {
+function foul(stick: Stick, ev: PoseEvaluation): void {
   state.foulId = ev.foulId;
   state.evaluation = ev;
+  state.pose = ev.pose;
+  consumePryIfUsed();
   audio.foul();
   const moved = state.sticks.find((s) => s.id === ev.foulId);
-  const what = moved?.kind === 'base' ? 'the base stick' : `a ${moved?.kind ?? ''} stick`;
+  const def = levelDef(state.level);
   endTurn(
     'Anangi! — that stick moved',
-    `Sliding the ${stick.kind} stick dragged ${what} with it. Banked: ${
-      state.mode === 'classic' ? `${state.score} points` : `${state.score} cleared`
-    }. Retry the same pile or take a new toss.`,
+    `Maneuvering the ${stick.kind} stick dragged a ${moved?.kind ?? ''} stick with it. Banked: ${state.score} points${
+      state.passed
+        ? ` — level ${state.level} passed.`
+        : ` (pass at ${def.passTarget}).`
+    } Retry the same pile or take a new toss.`,
   );
 }
 
-/** Apply a drag/step progress; returns true if the attempt resolved (collect/foul). */
-function applyProgress(dir: 1 | -1, progress: number): boolean {
+/** Apply a maneuver pose; returns true if the attempt resolved (collect/foul). */
+function applyPose(pose: Pose): boolean {
   const stick = selected();
   if (!stick || state.gameOver) return false;
-  if (dir !== state.dragDir && state.dragProgress > 0 && progress > 0) {
-    // Changing direction restarts the slide from rest.
-    progress = Math.max(0, progress - state.dragProgress);
-  }
-  state.dragDir = dir;
-  state.dragProgress = progress;
-  const ev = evaluateDrag(stick, state.sticks, dir, progress, state.pryArmed);
+  const def = levelDef(state.level);
+  state.pose = pose;
+  const ev = evaluatePose(stick, state.sticks, pose, {
+    pryArmed: state.pryArmed,
+    foulBudget: def.foulBudget,
+  });
   state.evaluation = ev;
-  const pressure = ev.maxDisplacement / FOUL_THRESHOLD;
+  const pressure = ev.maxDisplacement / def.foulBudget;
   if (pressure > 0.55 && !warnedThisDrag) {
     warnedThisDrag = true;
     audio.warn();
@@ -287,15 +404,19 @@ function applyProgress(dir: 1 | -1, progress: number): boolean {
   return false;
 }
 
-function cancelDrag(): void {
+function cancelPose(): void {
   if (state.gameOver) return; // foul state is frozen; Cancel must not clear it
-  state.dragProgress = 0;
+  state.pose = null;
   state.evaluation = null;
   warnedThisDrag = false;
   const sel = selected();
   if (sel) setHint(describe(sel));
   syncUi();
   draw();
+}
+
+function currentPose(stick: Stick): Pose {
+  return state.pose ?? restPose(stick);
 }
 
 // ---------- Rendering ----------
@@ -308,70 +429,98 @@ function resize(): void {
   draw();
 }
 
-function stickPath(s: Stick, cx: number, cy: number, angle: number, scale: number): void {
-  const widths: Record<Stick['kind'], number> = { small: 1.15, medium: 1.62, queen: 1.85, base: 1.5 };
-  const w = widths[s.kind] * scale;
-  const half = (s.length / 2) * scale;
-  const ux = Math.cos(angle);
-  const uy = Math.sin(angle);
-  const px = -uy;
-  const py = ux;
-  const x = cx * scale;
-  const y = cy * scale;
+interface DrawPose {
+  cx: number;
+  cy: number;
+  angle: number;
+  hMinus: number;
+  hPlus: number;
+  /** Extra height (toss arc) applied to both ends. */
+  arcHeight: number;
+}
+
+/** Screen-space endpoints (world units) with lift foreshortening + rise. */
+function poseEndpoints(s: Stick, p: DrawPose): [Pt, Pt] {
+  const half = s.length / 2;
+  // Foreshorten as the stick tilts up by its height difference.
+  const tilt = Math.atan2(p.hPlus - p.hMinus, s.length);
+  const projHalf = half * Math.cos(tilt);
+  const ux = Math.cos(p.angle);
+  const uy = Math.sin(p.angle);
+  const rise = 2.0; // world units of screen rise per lift unit
+  return [
+    {
+      x: p.cx - ux * projHalf,
+      y: p.cy - uy * projHalf - (p.hMinus + p.arcHeight) * rise,
+    },
+    {
+      x: p.cx + ux * projHalf,
+      y: p.cy + uy * projHalf - (p.hPlus + p.arcHeight) * rise,
+    },
+  ];
+}
+
+function stickPathBetween(s: Stick, p0: Pt, p1: Pt, scale: number, widthScale = 1): void {
+  const widths: Record<Stick['kind'], number> = { small: 1.15, medium: 1.62, queen: 1.85 };
+  const w = widths[s.kind] * scale * widthScale;
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const px = (-dy / len) * scale;
+  const py = (dx / len) * scale;
   // Tapered: thick butt at -end, thin tip at +end (coconut midrib).
   ctx.beginPath();
-  ctx.moveTo(x - ux * half + px * (w / 2), y - uy * half + py * (w / 2));
-  ctx.lineTo(x + ux * half + px * (w * 0.16), y + uy * half + py * (w * 0.16));
-  ctx.lineTo(x + ux * half - px * (w * 0.16), y + uy * half - py * (w * 0.16));
-  ctx.lineTo(x - ux * half - px * (w / 2), y - uy * half - py * (w / 2));
+  ctx.moveTo(p0.x * scale + px * (w / 2), p0.y * scale + py * (w / 2));
+  ctx.lineTo(p1.x * scale + px * (w * 0.16), p1.y * scale + py * (w * 0.16));
+  ctx.lineTo(p1.x * scale - px * (w * 0.16), p1.y * scale - py * (w * 0.16));
+  ctx.lineTo(p0.x * scale - px * (w / 2), p0.y * scale - py * (w / 2));
   ctx.closePath();
 }
 
-function drawStick(s: Stick, scale: number, scatterT: number): void {
+function drawStick(s: Stick, p: DrawPose, scale: number): void {
   const sel = selected();
-  let cx = s.cx;
-  let cy = s.cy;
-  let angle = s.angle;
-  if (scatterT < 1) {
-    const e = 1 - Math.pow(1 - scatterT, 3);
-    cx = 50 + (s.cx - 50) * e;
-    cy = 50 + (s.cy - 50) * e;
-    angle = s.angle + (1 - e) * 0.9 * (s.id % 2 === 0 ? 1 : -1);
-  }
-  // Drag offset for the selected stick; wobble offset for crossing sticks.
-  if (sel && s.id === sel.id && state.dragProgress > 0) {
-    cx += Math.cos(s.angle) * state.dragDir * state.dragProgress;
-    cy += Math.sin(s.angle) * state.dragDir * state.dragProgress;
-  } else if (sel && state.evaluation) {
+  // Wobble offset for crossing sticks under pressure.
+  let cx = p.cx;
+  let cy = p.cy;
+  if (sel && s.id !== sel.id && state.evaluation && !state.anim) {
     const disp = state.evaluation.displacements.get(s.id) ?? 0;
-    if (disp > 0) {
-      const shift = disp * 0.55;
-      cx += Math.cos(sel.angle) * state.dragDir * shift;
-      cy += Math.sin(sel.angle) * state.dragDir * shift;
+    if (disp > 0 && state.pose) {
+      const rest = restPose(sel);
+      let vx = state.pose.cx - rest.cx;
+      let vy = state.pose.cy - rest.cy;
+      const mag = Math.hypot(vx, vy);
+      if (mag < 0.5) {
+        vx = Math.cos(sel.angle);
+        vy = Math.sin(sel.angle);
+      } else {
+        vx /= mag;
+        vy /= mag;
+      }
+      cx += vx * disp * 0.55;
+      cy += vy * disp * 0.55;
     }
   }
+  const pose: DrawPose = { ...p, cx, cy };
+  const [p0, p1] = poseEndpoints(s, pose);
+  const height = (pose.hMinus + pose.hPlus) / 2 + pose.arcHeight;
 
-  // Shadow scaled by layer height sells over/under.
+  // Shadow on the floor: offset and softness grow with layer + lift height.
+  const shadowPose: DrawPose = { ...pose, hMinus: 0, hPlus: 0, arcHeight: 0 };
+  const [s0, s1] = poseEndpoints(s, shadowPose);
+  const shX = (0.5 + s.z * 0.07 + height * 0.55) * scale;
+  const shY = (0.7 + s.z * 0.09 + height * 0.35) * scale;
   ctx.save();
-  ctx.translate((0.5 + s.z * 0.07) * scale, (0.7 + s.z * 0.09) * scale);
-  stickPath(s, cx, cy, angle, scale);
-  ctx.fillStyle = 'rgba(20,8,4,0.38)';
+  ctx.translate(shX, shY);
+  stickPathBetween(s, s0, s1, scale, 1 + height * 0.05);
+  ctx.fillStyle = `rgba(20,8,4,${Math.max(0.14, 0.38 - height * 0.05)})`;
   ctx.fill();
   ctx.restore();
 
-  stickPath(s, cx, cy, angle, scale);
-  const grad = ctx.createLinearGradient(
-    (cx - Math.cos(angle) * s.length * 0.5) * scale,
-    (cy - Math.sin(angle) * s.length * 0.5) * scale,
-    (cx + Math.cos(angle) * s.length * 0.5) * scale,
-    (cy + Math.sin(angle) * s.length * 0.5) * scale,
-  );
+  stickPathBetween(s, p0, p1, scale);
+  const grad = ctx.createLinearGradient(p0.x * scale, p0.y * scale, p1.x * scale, p1.y * scale);
   if (s.kind === 'queen') {
     grad.addColorStop(0, '#d9b877');
     grad.addColorStop(1, '#a9824a');
-  } else if (s.kind === 'base') {
-    grad.addColorStop(0, '#b08d57');
-    grad.addColorStop(1, '#7d5f36');
   } else {
     grad.addColorStop(0, '#c9a96e');
     grad.addColorStop(1, '#8a6a3a');
@@ -385,12 +534,12 @@ function drawStick(s: Stick, scale: number, scatterT: number): void {
   // Sheen line along the midrib.
   ctx.beginPath();
   ctx.moveTo(
-    (cx - Math.cos(angle) * s.length * 0.46) * scale,
-    (cy - Math.sin(angle) * s.length * 0.46) * scale,
+    (p0.x + (p1.x - p0.x) * 0.04) * scale,
+    (p0.y + (p1.y - p0.y) * 0.04) * scale,
   );
   ctx.lineTo(
-    (cx + Math.cos(angle) * s.length * 0.46) * scale,
-    (cy + Math.sin(angle) * s.length * 0.46) * scale,
+    (p0.x + (p1.x - p0.x) * 0.96) * scale,
+    (p0.y + (p1.y - p0.y) * 0.96) * scale,
   );
   ctx.strokeStyle = 'rgba(255,244,214,0.5)';
   ctx.lineWidth = Math.max(1, 0.16 * scale);
@@ -398,12 +547,15 @@ function drawStick(s: Stick, scale: number, scatterT: number): void {
 
   // Bands near the butt: medium 1, queen 2 — readable without color alone.
   const bands = s.kind === 'queen' ? 2 : s.kind === 'medium' ? 1 : 0;
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const px = -dy / len;
+  const py = dx / len;
   for (let i = 0; i < bands; i++) {
-    const along = -s.length / 2 + 2.2 + i * 1.9;
-    const bx = cx + Math.cos(angle) * along;
-    const by = cy + Math.sin(angle) * along;
-    const px = -Math.sin(angle);
-    const py = Math.cos(angle);
+    const t = (2.2 + i * 1.9) / s.length;
+    const bx = p0.x + dx * t;
+    const by = p0.y + dy * t;
     ctx.beginPath();
     ctx.moveTo((bx + px * 0.95) * scale, (by + py * 0.95) * scale);
     ctx.lineTo((bx - px * 0.95) * scale, (by - py * 0.95) * scale);
@@ -413,18 +565,16 @@ function drawStick(s: Stick, scale: number, scatterT: number): void {
   }
 
   const isFoul = state.foulId === s.id;
-  const isSelected = sel?.id === s.id;
+  const isSelected = sel?.id === s.id && !state.anim;
   if (isSelected || isFoul) {
-    stickPath(s, cx, cy, angle, scale);
+    stickPathBetween(s, p0, p1, scale);
     ctx.strokeStyle = isFoul ? '#ff5a4d' : '#f2ede3';
     ctx.lineWidth = Math.max(2, 0.45 * scale);
     ctx.stroke();
     if (isSelected && !state.gameOver) {
-      for (const end of [-1, 1]) {
-        const ex = cx + Math.cos(angle) * end * (s.length / 2);
-        const ey = cy + Math.sin(angle) * end * (s.length / 2);
+      for (const end of [p0, p1]) {
         ctx.beginPath();
-        ctx.arc(ex * scale, ey * scale, 1.15 * scale, 0, Math.PI * 2);
+        ctx.arc(end.x * scale, end.y * scale, 1.15 * scale, 0, Math.PI * 2);
         ctx.fillStyle = '#c8a24a';
         ctx.fill();
         ctx.strokeStyle = '#2b2118';
@@ -433,6 +583,163 @@ function drawStick(s: Stick, scale: number, scatterT: number): void {
       }
     }
   }
+}
+
+// ---------- Hand-toss animation (plain silhouette, code-drawn) ----------
+
+const TOSS_MS = 1800;
+const RETRY_MS = 280;
+
+function easeOut(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+function easeInOut(t: number): number {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+function lerpAngle(a: number, b: number, t: number): number {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+/** Fan offset per stick in the held bundle; queen centered, longest. */
+function bundlePose(s: Stick, grip: Pt): DrawPose {
+  const order = [...state.sticks].sort((a, b) => b.length - a.length || a.id - b.id);
+  const idx = order.findIndex((o) => o.id === s.id);
+  const fan = (idx - (order.length - 1) / 2) * 0.14;
+  const angle = -Math.PI / 2 + fan;
+  return {
+    cx: grip.x + Math.cos(angle) * s.length * 0.3,
+    cy: grip.y + Math.sin(angle) * s.length * 0.3,
+    angle,
+    hMinus: 0,
+    hPlus: 0,
+    arcHeight: 1.2,
+  };
+}
+
+/** Plain silhouette hand: forearm, palm, curled fingers over the bundle. */
+function drawHand(grip: Pt, scale: number, open: number): void {
+  const ink = '#1d120b';
+  ctx.save();
+  ctx.fillStyle = ink;
+  ctx.strokeStyle = ink;
+  ctx.lineCap = 'round';
+  // Forearm tapering off the bottom edge.
+  ctx.beginPath();
+  ctx.moveTo((grip.x - 6.5) * scale, (grip.y + 4) * scale);
+  ctx.lineTo((grip.x + 6.5) * scale, (grip.y + 4) * scale);
+  ctx.lineTo((grip.x + 9) * scale, 104 * scale);
+  ctx.lineTo((grip.x - 9) * scale, 104 * scale);
+  ctx.closePath();
+  ctx.fill();
+  // Palm.
+  ctx.beginPath();
+  ctx.ellipse(grip.x * scale, (grip.y + 2.5) * scale, 7.2 * scale, 6 * scale, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFingers(grip: Pt, scale: number, open: number): void {
+  const ink = '#1d120b';
+  ctx.save();
+  ctx.strokeStyle = ink;
+  ctx.lineCap = 'round';
+  // Four curled fingers wrapping over the bundle; they uncurl on the flick.
+  for (let i = 0; i < 4; i++) {
+    const fx = grip.x - 4.8 + i * 3.2;
+    const curl = 1 - open;
+    ctx.lineWidth = 2.9 * scale;
+    ctx.beginPath();
+    ctx.moveTo(fx * scale, (grip.y + 3.5) * scale);
+    ctx.quadraticCurveTo(
+      (fx - 0.6) * scale,
+      (grip.y - 3.2 * curl - 0.5) * scale,
+      (fx + 1.8 * open + 0.8) * scale,
+      (grip.y - 1.2 - 2.4 * open) * scale,
+    );
+    ctx.stroke();
+  }
+  // Thumb across the front.
+  ctx.lineWidth = 3.1 * scale;
+  ctx.beginPath();
+  ctx.moveTo((grip.x + 6.4) * scale, (grip.y + 4.5) * scale);
+  ctx.quadraticCurveTo(
+    (grip.x + 3.4) * scale,
+    (grip.y - 0.5 - 2 * open) * scale,
+    (grip.x + 0.5 + 2.5 * open) * scale,
+    (grip.y - 0.8 - 2.6 * open) * scale,
+  );
+  ctx.stroke();
+  ctx.restore();
+}
+
+function animPoseFor(s: Stick, t: number): DrawPose {
+  const rest: DrawPose = { ...restPose(s), arcHeight: 0 };
+  if (!state.anim) return rest;
+  if (state.anim.kind === 'retry') {
+    const e = easeOut(clamp01(t));
+    return {
+      ...rest,
+      cx: 50 + (s.cx - 50) * e,
+      cy: 50 + (s.cy - 50) * e,
+      angle: s.angle + (1 - e) * 0.5 * (s.id % 2 === 0 ? 1 : -1),
+      arcHeight: Math.sin(e * Math.PI) * 0.7,
+    };
+  }
+  // Toss timeline: hand in (0–0.32), gather/shake (0.32–0.48),
+  // flick + release (0.48–0.62), sticks arc and settle (0.5–1).
+  const gripY =
+    t < 0.32
+      ? lerp(114, 76, easeInOut(t / 0.32))
+      : t < 0.48
+        ? 76
+        : lerp(76, 120, easeInOut(clamp01((t - 0.48) / 0.16)));
+  const shake = t >= 0.32 && t < 0.48 ? Math.sin(t * 90) * 0.7 : 0;
+  const grip: Pt = { x: 50 + shake, y: gripY };
+  const release = 0.5 + (s.id % 13) * 0.012;
+  if (t < release) return bundlePose(s, grip);
+  const flight = clamp01((t - release) / 0.34);
+  const e = easeOut(flight);
+  const from = bundlePose(s, { x: 50, y: 76 });
+  const settle =
+    flight >= 1 ? 0 : Math.sin(flight * Math.PI * 3) * (1 - flight) * 0.06;
+  return {
+    cx: lerp(from.cx, rest.cx, e),
+    cy: lerp(from.cy, rest.cy, e),
+    angle: lerpAngle(from.angle, rest.angle, e) + settle,
+    hMinus: 0,
+    hPlus: 0,
+    arcHeight: Math.sin(flight * Math.PI) * 2.6 + (1 - e) * 1.2,
+  };
+}
+
+function drawAnimHand(t: number, scale: number): void {
+  if (!state.anim || state.anim.kind !== 'toss') return;
+  const gripY =
+    t < 0.32
+      ? lerp(114, 76, easeInOut(t / 0.32))
+      : t < 0.48
+        ? 76
+        : lerp(76, 120, easeInOut(clamp01((t - 0.48) / 0.16)));
+  const shake = t >= 0.32 && t < 0.48 ? Math.sin(t * 90) * 0.7 : 0;
+  const grip: Pt = { x: 50 + shake, y: gripY };
+  const open = clamp01((t - 0.48) / 0.1);
+  drawHand(grip, scale, open);
+  // Bundle sticks still in hand draw between palm and fingers.
+  const ordered = [...state.sticks].filter((s) => !s.taken).sort((a, b) => a.z - b.z);
+  for (const s of ordered) {
+    const release = 0.5 + (s.id % 13) * 0.012;
+    if (t < release) drawStick(s, bundlePose(s, grip), scale);
+  }
+  drawFingers(grip, scale, open);
 }
 
 function draw(): void {
@@ -458,13 +765,56 @@ function draw(): void {
     ctx.lineTo(size, (size / 4) * i);
     ctx.stroke();
   }
-  const scatterT = reducedMotion
-    ? 1
-    : Math.min(1, (performance.now() - state.scatterStart) / 650);
+
+  let animT = 1;
+  if (state.anim) {
+    const dur = state.anim.kind === 'toss' ? TOSS_MS : RETRY_MS;
+    animT = clamp01((performance.now() - state.anim.start) / dur);
+    if (state.anim.kind === 'toss') {
+      if (animT >= 0.48 && !state.anim.whooshPlayed) {
+        state.anim.whooshPlayed = true;
+        audio.whoosh();
+      }
+      for (const s of state.sticks) {
+        const release = 0.5 + (s.id % 13) * 0.012;
+        if (animT >= release + 0.34 && !state.anim.landed.has(s.id)) {
+          state.anim.landed.add(s.id);
+          audio.land();
+        }
+      }
+    }
+    if (animT >= 1) {
+      state.anim = null;
+      syncUi();
+    }
+  }
+
   const ordered = [...state.sticks].filter((s) => !s.taken).sort((a, b) => a.z - b.z);
-  for (const s of ordered) drawStick(s, scale, scatterT);
-  if (scatterT < 1) requestAnimationFrame(draw);
+  const sel = selected();
+  for (const s of ordered) {
+    if (state.anim && state.anim.kind === 'toss') {
+      const release = 0.5 + (s.id % 13) * 0.012;
+      if (animT < release) continue; // drawn with the hand, between palm and fingers
+    }
+    const pose: DrawPose =
+      state.anim
+        ? animPoseFor(s, animT)
+        : sel && s.id === sel.id && state.pose
+          ? { ...state.pose, arcHeight: 0 }
+          : { ...restPose(s), arcHeight: 0 };
+    drawStick(s, pose, scale);
+  }
+  if (state.anim && state.anim.kind === 'toss') drawAnimHand(animT, scale);
+  if (state.anim) requestAnimationFrame(draw);
 }
+
+function skipAnim(): void {
+  if (!state.anim) return;
+  state.anim = null;
+  syncUi();
+  draw();
+}
+$('skipTossBtn').addEventListener('click', skipAnim);
 
 // ---------- Input ----------
 
@@ -478,7 +828,7 @@ function toWorld(ev: PointerEvent): Pt {
 
 function candidatesAt(p: Pt): Stick[] {
   return state.sticks
-    .filter((s) => !s.taken && s.kind !== 'base')
+    .filter((s) => !s.taken)
     .map((s) => ({ s, dist: distanceToStick(p, s).dist }))
     .filter((c) => c.dist < 5.5)
     .sort((a, b) => a.dist - a.s.z * 0.18 - (b.dist - b.s.z * 0.18))
@@ -487,7 +837,7 @@ function candidatesAt(p: Pt): Stick[] {
 
 function selectStick(stick: Stick): void {
   state.selectedId = stick.id;
-  state.dragProgress = 0;
+  state.pose = null;
   state.evaluation = null;
   warnedThisDrag = false;
   audio.select();
@@ -497,32 +847,128 @@ function selectStick(stick: Stick): void {
   draw();
 }
 
+function rotatePoseAround(pose: Pose, pin: Pt, dAngle: number): Pose {
+  const cos = Math.cos(dAngle);
+  const sin = Math.sin(dAngle);
+  const dx = pose.cx - pin.x;
+  const dy = pose.cy - pin.y;
+  return {
+    ...pose,
+    cx: pin.x + dx * cos - dy * sin,
+    cy: pin.y + dx * sin + dy * cos,
+    angle: pose.angle + dAngle,
+  };
+}
+
+function poseEndPoint(stick: Stick, pose: Pose, end: 1 | -1): Pt {
+  const half = stick.length / 2;
+  return {
+    x: pose.cx + Math.cos(pose.angle) * end * half,
+    y: pose.cy + Math.sin(pose.angle) * end * half,
+  };
+}
+
 canvas.addEventListener('pointerdown', (ev) => {
+  if (state.anim) {
+    skipAnim();
+    return;
+  }
   if (state.gameOver) return;
   const p = toWorld(ev);
   lastTap = p;
   const candidates = candidatesAt(p);
   const sel = selected();
-  // Dragging the already-selected stick keeps it; otherwise pick the topmost near the tap.
   const target = sel && candidates.some((c) => c.id === sel.id) ? sel : candidates[0];
   if (!target) return;
   if (!sel || target.id !== sel.id) selectStick(target);
-  pointer = { id: ev.pointerId, start: p, dragging: false };
+  const grabAlong = distanceToStick(p, target).along;
+  if (Math.abs(grabAlong) > target.length * 0.25) {
+    state.grabEnd = grabAlong > 0 ? 1 : -1;
+  }
+  pointer = {
+    id: ev.pointerId,
+    start: p,
+    dragging: false,
+    grabAlong,
+    basePose: currentPose(target),
+    intent: null,
+  };
   canvas.setPointerCapture(ev.pointerId);
 });
 
 canvas.addEventListener('pointermove', (ev) => {
-  if (!pointer || ev.pointerId !== pointer.id || state.gameOver) return;
+  if (!pointer || ev.pointerId !== pointer.id || state.gameOver || state.anim) return;
   const stick = selected();
   if (!stick) return;
   const p = toWorld(ev);
-  const proj =
-    (p.x - pointer.start.x) * Math.cos(stick.angle) +
-    (p.y - pointer.start.y) * Math.sin(stick.angle);
-  if (Math.abs(proj) < 1.2 && !pointer.dragging) return;
+  const dx = p.x - pointer.start.x;
+  const dy = p.y - pointer.start.y;
+  const base = pointer.basePose;
+  const axis = { x: Math.cos(base.angle), y: Math.sin(base.angle) };
+  const perp = { x: -axis.y, y: axis.x };
+  const axisProj = dx * axis.x + dy * axis.y;
+  const perpProj = dx * perp.x + dy * perp.y;
+  const up = -dy;
+
+  if (!pointer.dragging && Math.hypot(dx, dy) < 1.4) return;
+
+  // Resolve maneuver intent once, then lock it for this drag.
+  if (!pointer.intent) {
+    if (state.chip !== 'auto') {
+      pointer.intent = state.chip;
+    } else if (Math.abs(pointer.grabAlong) <= stick.length * 0.25) {
+      pointer.intent = 'free';
+    } else if (up > 2.5 && up >= Math.abs(perpProj) && up >= Math.abs(axisProj) * 0.9) {
+      pointer.intent = 'lift';
+    } else if (Math.abs(perpProj) > Math.abs(axisProj)) {
+      pointer.intent = 'pivot';
+    } else {
+      pointer.intent = 'slide';
+    }
+  }
   pointer.dragging = true;
-  const dir: 1 | -1 = proj >= 0 ? 1 : -1;
-  const resolved = applyProgress(dir, Math.abs(proj));
+
+  let pose: Pose;
+  switch (pointer.intent) {
+    case 'slide':
+      pose = { ...base, cx: base.cx + axis.x * axisProj, cy: base.cy + axis.y * axisProj };
+      break;
+    case 'free': {
+      const mag = Math.hypot(dx, dy);
+      const clamp = mag > 48 ? 48 / mag : 1;
+      pose = { ...base, cx: base.cx + dx * clamp, cy: base.cy + dy * clamp };
+      break;
+    }
+    case 'pivot': {
+      const pin = poseEndPoint(stick, base, state.grabEnd === 1 ? -1 : 1);
+      const a0 = Math.atan2(pointer.start.y - pin.y, pointer.start.x - pin.x);
+      const a1 = Math.atan2(p.y - pin.y, p.x - pin.x);
+      let d = a1 - a0;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      d = Math.max(-1.1, Math.min(1.1, d));
+      pose = rotatePoseAround(base, pin, d);
+      break;
+    }
+    case 'lift': {
+      const h = Math.max(
+        0,
+        Math.min(
+          MAX_LIFT,
+          (state.grabEnd === 1 ? base.hPlus : base.hMinus) + up * 0.16,
+        ),
+      );
+      pose = {
+        ...base,
+        cx: base.cx + axis.x * axisProj,
+        cy: base.cy + axis.y * axisProj,
+        hMinus: state.grabEnd === -1 ? h : base.hMinus,
+        hPlus: state.grabEnd === 1 ? h : base.hPlus,
+      };
+      break;
+    }
+  }
+  const resolved = applyPose(pose);
   if (resolved) pointer = null;
 });
 
@@ -530,11 +976,11 @@ function endPointer(ev: PointerEvent, cancelled: boolean): void {
   if (!pointer || ev.pointerId !== pointer.id) return;
   const wasDragging = pointer.dragging;
   pointer = null;
-  // Releasing before clear/foul cancels the slide — no penalty.
+  // Releasing before clear/foul settles the stick back — no penalty.
   // pointercancel (OS interrupt) never penalizes either.
   if (wasDragging && !state.gameOver) {
-    cancelDrag();
-    if (!cancelled) setHint('Slide cancelled — the stick settles back. Drag further to take it.');
+    cancelPose();
+    if (!cancelled) setHint('Maneuver cancelled — the stick settles back. Drag further to take it.');
   }
 }
 canvas.addEventListener('pointerup', (ev) => endPointer(ev, false));
@@ -543,14 +989,15 @@ canvas.addEventListener('pointercancel', (ev) => endPointer(ev, true));
 $('cycleBtn').addEventListener('click', () => {
   if (state.gameOver) return;
   const near = lastTap ? candidatesAt(lastTap) : [];
-  const pool = near.length > 1 ? near : state.sticks.filter((s) => !s.taken && s.kind !== 'base').sort((a, b) => b.z - a.z);
+  const pool =
+    near.length > 1 ? near : state.sticks.filter((s) => !s.taken).sort((a, b) => b.z - a.z);
   if (pool.length === 0) return;
   const idx = pool.findIndex((s) => s.id === state.selectedId);
   selectStick(pool[(idx + 1) % pool.length]);
 });
 
 $('pryBtn').addEventListener('click', () => {
-  if (state.gameOver) return;
+  if (state.gameOver || !pryAvailable()) return;
   state.pryArmed = !state.pryArmed;
   setHint(
     state.pryArmed
@@ -560,37 +1007,81 @@ $('pryBtn').addEventListener('click', () => {
   syncUi();
 });
 
+for (const [chip, id] of Object.entries(CHIP_BUTTONS) as Array<[Chip, string]>) {
+  $(id).addEventListener('click', () => {
+    state.chip = chip;
+    syncChips();
+    const hints: Record<Chip, string> = {
+      auto: 'Auto: drag an end along the stick to slide, sideways to pivot, up to lift; grab the middle to move at any angle.',
+      slide: 'Slide: drag along the stick’s length. Crossings slip off the trailing end.',
+      pivot: 'Pivot: drag an end sideways to swing the stick around its other end.',
+      lift: 'Lift: drag an end up to raise it, then pull while it is lifted. Lift the end that is on top.',
+    };
+    setHint(hints[chip]);
+  });
+}
+
+function pressureRatio(): number {
+  return state.evaluation ? state.evaluation.maxDisplacement / levelDef(state.level).foulBudget : 0;
+}
+
+/** Step-button / keyboard maneuver, per current chip. Pose persists between steps. */
+function step(dir: 1 | -1): void {
+  const stick = selected();
+  if (!stick || state.gameOver || state.anim) return;
+  const pose = currentPose(stick);
+  const fine = pressureRatio() > 0.5;
+  if (state.chip === 'pivot') {
+    const pin = poseEndPoint(stick, pose, state.grabEnd === 1 ? -1 : 1);
+    // Screen coords: ↺ is negative angle, ↻ positive.
+    applyPose(rotatePoseAround(pose, pin, dir * (fine ? 0.045 : 0.09)));
+  } else if (state.chip === 'lift') {
+    const delta = dir * (fine ? 0.12 : 0.25);
+    const h = Math.max(
+      0,
+      Math.min(MAX_LIFT, (state.grabEnd === 1 ? pose.hPlus : pose.hMinus) + delta),
+    );
+    applyPose({
+      ...pose,
+      hMinus: state.grabEnd === -1 ? h : pose.hMinus,
+      hPlus: state.grabEnd === 1 ? h : pose.hPlus,
+    });
+  } else {
+    const size = fine ? 1.25 : 3;
+    applyPose({
+      ...pose,
+      cx: pose.cx + Math.cos(pose.angle) * dir * size,
+      cy: pose.cy + Math.sin(pose.angle) * dir * size,
+    });
+  }
+}
 $('stepBackBtn').addEventListener('click', () => step(-1));
 $('stepFwdBtn').addEventListener('click', () => step(1));
-function step(dir: 1 | -1): void {
-  if (!selected() || state.gameOver) return;
-  // Fine steps once pressure builds, so one coarse step cannot jump from
-  // warning straight past the foul threshold.
-  const pressure = state.evaluation ? state.evaluation.maxDisplacement / FOUL_THRESHOLD : 0;
-  const size = pressure > 0.5 ? 1.25 : 3;
-  const next = state.dragDir === dir ? state.dragProgress + size : size;
-  applyProgress(dir, next);
-}
-$('cancelBtn').addEventListener('click', cancelDrag);
+$('cancelBtn').addEventListener('click', cancelPose);
 
 function randomSeed(): string {
   return Math.random().toString(36).slice(2, 9);
 }
-$('tossBtn').addEventListener('click', () => newGame(state.mode, randomSeed()));
-$('newTossBtn').addEventListener('click', () => newGame(state.mode, randomSeed()));
-$('retryBtn').addEventListener('click', () => newGame(state.mode, state.seed));
-$('retryBtn2').addEventListener('click', () => newGame(state.mode, state.seed));
+$('tossBtn').addEventListener('click', () => newGame(state.level, randomSeed(), 'toss'));
+$('newTossBtn').addEventListener('click', () => newGame(state.level, randomSeed(), 'toss'));
+$('retryBtn').addEventListener('click', () => newGame(state.level, state.seed, 'retry'));
+$('retryBtn2').addEventListener('click', () => newGame(state.level, state.seed, 'retry'));
+$('nextLevelBtn').addEventListener('click', () =>
+  newGame(Math.min(LEVELS.length, state.level + 1), randomSeed(), 'toss'),
+);
 $('endBtn').addEventListener('click', () => {
   if (state.gameOver) return;
+  const def = levelDef(state.level);
   endTurn(
     'Turn ended',
-    state.mode === 'classic'
-      ? `You bank ${state.score} of 300 points.`
-      : `You cleared ${state.score} of 10.`,
+    `You bank ${state.score} of 300 points${state.passed ? ` — level ${state.level} passed.` : ` (pass at ${def.passTarget}).`}`,
   );
 });
-$('modeClassic').addEventListener('click', () => newGame('classic', randomSeed()));
-$('modeChildhood').addEventListener('click', () => newGame('childhood', randomSeed()));
+for (const def of LEVELS) {
+  $(`levelBtn${def.level}`).addEventListener('click', () => {
+    if (def.level <= unlockedLevel()) newGame(def.level, randomSeed(), 'toss');
+  });
+}
 
 const muteBtn = $('muteBtn');
 function syncMute(): void {
@@ -615,7 +1106,7 @@ function openTutorial(invoker: HTMLElement | null): void {
 }
 function closeTutorial(focusBoard: boolean): void {
   tutorial.classList.remove('show');
-  localStorage.setItem('eerkkil-tutorial-seen', '1');
+  localStorage.setItem('eerkkil-tutorial-seen', '2');
   if (focusBoard) canvas.focus({ preventScroll: true });
   else if (tutorialInvoker) tutorialInvoker.focus({ preventScroll: true });
   tutorialInvoker = null;
@@ -637,40 +1128,82 @@ tutorial.addEventListener('keydown', (ev) => {
     ev.preventDefault();
   }
 });
-if (!localStorage.getItem('eerkkil-tutorial-seen')) openTutorial(null);
+if (localStorage.getItem('eerkkil-tutorial-seen') !== '2') openTutorial(null);
 
 canvas.addEventListener('keydown', (ev) => {
+  const key = ev.key.toLowerCase();
   if (ev.key === 'ArrowLeft') {
     step(-1);
     ev.preventDefault();
   } else if (ev.key === 'ArrowRight') {
     step(1);
     ev.preventDefault();
-  } else if (ev.key === 'n' || ev.key === 'N' || ev.key === ']') {
+  } else if (key === 'q') {
+    const prev = state.chip;
+    state.chip = 'pivot';
+    step(-1);
+    state.chip = prev;
+    syncChips();
+  } else if (key === 'e') {
+    const prev = state.chip;
+    state.chip = 'pivot';
+    step(1);
+    state.chip = prev;
+    syncChips();
+  } else if (key === 'w') {
+    const prev = state.chip;
+    state.chip = 'lift';
+    step(1);
+    state.chip = prev;
+    syncChips();
+  } else if (key === 's') {
+    const prev = state.chip;
+    state.chip = 'lift';
+    step(-1);
+    state.chip = prev;
+    syncChips();
+  } else if (key === 'n' || ev.key === ']') {
     $('cycleBtn').click();
-  } else if (ev.key === 'p' || ev.key === 'P') {
+  } else if (key === 'p') {
     if (!($('pryBtn') as HTMLButtonElement).disabled) $('pryBtn').click();
+  } else if (['1', '2', '3', '4'].includes(ev.key)) {
+    const chips: Chip[] = ['auto', 'slide', 'pivot', 'lift'];
+    $(CHIP_BUTTONS[chips[Number(ev.key) - 1]]).click();
   } else if (ev.key === 'Escape') {
-    cancelDrag();
+    cancelPose();
   }
 });
 
 window.addEventListener('resize', resize);
 
 const params = new URLSearchParams(location.search);
-const initialMode: Mode = params.get('mode') === 'childhood' ? 'childhood' : 'classic';
-newGame(initialMode, params.get('seed') ?? randomSeed());
+const requestedLevel = Number(params.get('level') ?? localStorage.getItem('eerkkil-level') ?? '1');
+const initialLevel = Math.max(
+  1,
+  Math.min(unlockedLevel(), Number.isFinite(requestedLevel) ? requestedLevel : 1),
+);
+newGame(initialLevel, params.get('seed') ?? randomSeed(), 'toss');
 resize();
 
 // Small QA hook so automated browser checks can read game state.
 (window as unknown as { __eerkkil: unknown }).__eerkkil = {
   state: () => ({
-    mode: state.mode,
+    level: state.level,
     seed: state.seed,
     score: state.score,
     takenCount: state.takenCount,
     gameOver: state.gameOver,
+    passed: state.passed,
     selectedId: state.selectedId,
+    chip: state.chip,
+    pose: state.pose,
+    maxDisplacement: state.evaluation?.maxDisplacement ?? 0,
+    foulId: state.foulId,
+    pryArmed: state.pryArmed,
+    pryUsesUsed: state.pryUsesUsed,
+    unlocked: unlockedLevel(),
+    animating: state.anim !== null,
+    animKind: state.anim?.kind ?? null,
     sticks: state.sticks.map((s) => ({ ...s })),
   }),
 };

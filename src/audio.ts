@@ -43,6 +43,36 @@ export class GameAudio {
     }
   }
 
+  /** Hand-toss whoosh: band-passed noise sweeping up then down. */
+  whoosh(): void {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const dur = 0.38;
+    const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * dur), ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.1;
+    filter.frequency.setValueAtTime(500, t);
+    filter.frequency.exponentialRampToValueAtTime(1800, t + dur * 0.45);
+    filter.frequency.exponentialRampToValueAtTime(700, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.exponentialRampToValueAtTime(0.14, t + dur * 0.4);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(filter).connect(g).connect(ctx.destination);
+    src.start(t);
+  }
+
+  /** Single landing click for one stick in the toss animation. */
+  land(): void {
+    this.click(0, 0.05 + Math.random() * 0.06, 2400 + Math.random() * 1800);
+  }
+
   collect(): void {
     this.click(0, 0.16, 1800);
     this.tone(392, 0.09, 0.05);

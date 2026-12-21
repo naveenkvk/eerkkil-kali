@@ -1,9 +1,10 @@
-import { allCrossings, crossingsFor, endpoints } from './geometry';
-import { hasSafeFirstMove, solverWitness } from './extraction';
+import { allCrossings, crossingsFor, endpoints, segmentCrossing } from './geometry';
+import { solverWitnessDetailed } from './extraction';
+import { levelDef, type LevelDef } from './levels';
 import { rngFromSeed } from './rng';
-import { LENGTHS, POINTS, type Mode, type Pile, type Stick, type StickKind } from './types';
+import { LENGTHS, POINTS, type Pile, type Stick, type StickKind } from './types';
 
-const MAX_ATTEMPTS = 300;
+const MAX_ATTEMPTS = 400;
 const MIN_SIN = Math.sin((8 * Math.PI) / 180); // reject near-parallel crossings
 
 function makeStick(
@@ -23,6 +24,10 @@ function onBoard(sticks: Stick[]): boolean {
   );
 }
 
+function stickOnBoard(s: Stick): boolean {
+  return endpoints(s).every((p) => p.x >= 1.5 && p.x <= 98.5 && p.y >= 1.5 && p.y <= 98.5);
+}
+
 /** Reject ambiguous piles: near-parallel crossings or coincident junctions. */
 function unambiguous(sticks: Stick[]): boolean {
   const crossings = allCrossings(sticks);
@@ -38,166 +43,192 @@ function unambiguous(sticks: Stick[]): boolean {
   return true;
 }
 
-function densityOk(sticks: Stick[], minTotal: number, maxTotal: number): boolean {
-  const total = allCrossings(sticks).length;
-  return total >= minTotal && total <= maxTotal;
+function solverOpts(def: LevelDef) {
+  return {
+    foulBudget: def.foulBudget,
+    pryMaxUses: def.pryMaxUses,
+    pryNeedsFirstTake: def.pryNeedsFirstTake,
+  };
 }
 
-function classicCandidate(rng: () => number): Stick[] {
+export function queenCoverCount(sticks: Stick[]): number {
+  const queen = sticks.find((s) => s.kind === 'queen');
+  if (!queen) return 0;
+  return crossingsFor(queen, sticks).filter((c) => c.otherAbove).length;
+}
+
+/** Full level validation: density, queen cover, safe first moves, solvable. */
+export function validForLevel(sticks: Stick[], def: LevelDef): boolean {
+  if (!onBoard(sticks) || !unambiguous(sticks)) return false;
+  const total = allCrossings(sticks).length;
+  if (total < def.crossings[0] || total > def.crossings[1]) return false;
+  const cover = queenCoverCount(sticks);
+  if (cover < def.queenCover[0] || cover > def.queenCover[1]) return false;
+  const witness = solverWitnessDetailed(sticks, solverOpts(def));
+  return witness !== null && witness.safeFirstCount >= def.minSafeFirst;
+}
+
+/**
+ * Constructive candidate: queen first (lowest), guaranteed cover sticks
+ * crossing her, then the rest placed one by one, each placement scored
+ * toward the level's crossing-density and queen-cover targets. This hits
+ * narrow per-level ranges (e.g. L1 queen covered by exactly 1) that pure
+ * random scatter almost never produces.
+ */
+function candidate(rng: () => number, def: LevelDef): Stick[] | null {
   const sticks: Stick[] = [];
   const queenAngle = rng() * Math.PI;
-  const qx = 50 + (rng() - 0.5) * 10;
-  const qy = 50 + (rng() - 0.5) * 10;
+  const qx = 50 + (rng() - 0.5) * 8;
+  const qy = 50 + (rng() - 0.5) * 8;
   sticks.push(makeStick(0, 'queen', qx, qy, queenAngle, 0));
 
-  // Guaranteed cover: one small stick crosses the queen's interior, above her.
-  const along = (rng() - 0.5) * 36;
-  const coverAngle = queenAngle + (35 + rng() * 85) * (Math.PI / 180) * (rng() < 0.5 ? 1 : -1);
-  sticks.push(
-    makeStick(
-      1,
+  const coverTarget =
+    def.queenCover[0] +
+    Math.floor(rng() * (Math.min(def.queenCover[1], def.queenCover[0] + 3) - def.queenCover[0] + 1));
+  const targetTotal =
+    def.crossings[0] + Math.floor(rng() * (def.crossings[1] - def.crossings[0] + 1));
+
+  // Guaranteed cover: small sticks crossing the queen's interior, above her.
+  const guaranteed = def.queenCover[0];
+  const slots = [-20, 0, 20, -10, 10].slice(0, guaranteed);
+  let nextId = 1;
+  for (const slot of slots) {
+    const along = slot + (rng() - 0.5) * 6;
+    const angle =
+      queenAngle + ((40 + rng() * 70) * Math.PI) / 180 * (rng() < 0.5 ? 1 : -1);
+    const cover = makeStick(
+      nextId++,
       'small',
-      qx + Math.cos(queenAngle) * along,
-      qy + Math.sin(queenAngle) * along,
-      coverAngle,
-      12,
-    ),
-  );
+      qx + Math.cos(queenAngle) * along + (rng() - 0.5) * 4,
+      qy + Math.sin(queenAngle) * along + (rng() - 0.5) * 4,
+      angle,
+      0, // z assigned below
+    );
+    if (!stickOnBoard(cover)) return null;
+    sticks.push(cover);
+  }
 
   const kinds: StickKind[] = [
     'medium',
     'medium',
-    ...Array.from({ length: 9 }, () => 'small' as StickKind),
+    ...Array.from({ length: 10 - guaranteed }, () => 'small' as StickKind),
   ];
-  const zs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-  for (let i = zs.length - 1; i > 0; i--) {
+  // Shuffle placement order so mediums are not always placed first.
+  for (let i = kinds.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    [zs[i], zs[j]] = [zs[j], zs[i]];
+    [kinds[i], kinds[j]] = [kinds[j], kinds[i]];
   }
-  kinds.forEach((kind, i) => {
-    const r = 24 * Math.sqrt(rng());
-    const theta = rng() * Math.PI * 2;
-    sticks.push(
-      makeStick(
-        i + 2,
+
+  let total = allCrossings(sticks).length;
+  // z-order is assigned after placement, so count the guaranteed covers
+  // directly instead of via queenCoverCount (which needs z).
+  let cover = guaranteed;
+  for (let ki = 0; ki < kinds.length; ki++) {
+    const kind = kinds[ki];
+    const remaining = kinds.length - ki;
+    let best: { stick: Stick; newCrossings: number; queenCross: number } | null = null;
+    let bestScore = Infinity;
+    for (let t = 0; t < 90; t++) {
+      const r = def.spread * Math.sqrt(rng());
+      const theta = rng() * Math.PI * 2;
+      const s = makeStick(
+        nextId,
         kind,
         50 + Math.cos(theta) * r,
         50 + Math.sin(theta) * r * 0.92,
         rng() * Math.PI,
-        zs[i],
-      ),
-    );
-  });
-  return sticks;
-}
+        0,
+      );
+      if (!stickOnBoard(s)) continue;
+      let newCrossings = 0;
+      let queenCross = 0;
+      let bad = false;
+      const positionsOnNew: number[] = [];
+      let junctionClashes = 0;
+      for (const other of sticks) {
+        const c = segmentCrossing(s, other);
+        if (c) {
+          if (c.sinAngle < MIN_SIN) {
+            bad = true;
+            break;
+          }
+          newCrossings++;
+          if (other.kind === 'queen') queenCross++;
+          // Coincident junctions (crossings < 1.6 apart along a stick)
+          // read ambiguously; steer placement away from creating them,
+          // on both the new stick and the stick being crossed.
+          if (positionsOnNew.some((p) => Math.abs(p - c.sA) < 1.6)) junctionClashes++;
+          positionsOnNew.push(c.sA);
+          if (crossingsFor(other, sticks).some((oc) => Math.abs(oc.s - c.sB) < 1.6)) {
+            junctionClashes++;
+          }
+        }
+      }
+      if (bad) continue;
+      if (cover + queenCross > def.queenCover[1]) continue;
+      const desired = Math.max(0, (targetTotal - total) / remaining);
+      let score = Math.abs(newCrossings - desired) + rng() * 0.7 + junctionClashes * 2.5;
+      if (total + newCrossings > def.crossings[1]) score += 5;
+      // Steer queen cover toward this candidate's target.
+      if (queenCross > 0 && cover >= coverTarget) score += 1.2;
+      if (queenCross > 0 && cover < coverTarget) score -= 0.8;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { stick: s, newCrossings, queenCross };
+      }
+    }
+    if (!best) return null;
+    sticks.push(best.stick);
+    nextId++;
+    total += best.newCrossings;
+    cover += best.queenCross;
+  }
 
-function childhoodCandidate(rng: () => number): Stick[] {
-  const sticks: Stick[] = [];
-  const baseAngle = (rng() - 0.5) * 0.35;
-  sticks.push(makeStick(0, 'base', 50, 56, baseAngle, 0));
-  // Spread toss anchors along the base so crossings stay legible instead of
-  // clustering into coincident junctions (which made ~30% of seeds fall back
-  // to the identical hand-authored pile). Seven sticks are anchored across
-  // the base at a readable angle; three land loose beside it.
-  const slots = [-27, -21, -15, -9, -3, 3, 9, 15, 21, 27];
-  for (let i = slots.length - 1; i > 0; i--) {
+  // Layer order: queen at the bottom, guaranteed covers on top, the rest
+  // shuffled in between. Total z order keeps layering acyclic.
+  const coverIds = new Set(sticks.slice(1, 1 + guaranteed).map((s) => s.id));
+  const middleZs = Array.from({ length: 12 - guaranteed }, (_, i) => i + 1);
+  for (let i = middleZs.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    [slots[i], slots[j]] = [slots[j], slots[i]];
+    [middleZs[i], middleZs[j]] = [middleZs[j], middleZs[i]];
   }
-  const loose = new Set<number>();
-  while (loose.size < 3) loose.add(Math.floor(rng() * 10));
-  for (let i = 0; i < 10; i++) {
-    const along = slots[i] + (rng() - 0.5) * 5;
-    const isLoose = loose.has(i);
-    const off = isLoose ? (10 + rng() * 8) * (rng() < 0.5 ? -1 : 1) : (rng() - 0.5) * 10;
-    const angle = isLoose ? rng() * Math.PI : baseAngle + 0.7 + rng() * 1.74;
-    const cx = 50 + Math.cos(baseAngle) * along - Math.sin(baseAngle) * off;
-    const cy = 56 + Math.sin(baseAngle) * along + Math.cos(baseAngle) * off;
-    sticks.push(makeStick(i + 1, 'small', cx, cy, angle, i + 1));
+  let mi = 0;
+  for (const s of sticks) {
+    if (s.kind === 'queen') s.z = 0;
+    else if (coverIds.has(s.id)) s.z = 12 - (guaranteed - 1) + [...coverIds].indexOf(s.id);
+    else s.z = middleZs[mi++];
   }
   return sticks;
-}
-
-function validClassic(sticks: Stick[]): boolean {
-  if (!onBoard(sticks) || !unambiguous(sticks) || !densityOk(sticks, 12, 34)) return false;
-  const queen = sticks[0];
-  const covered = crossingsFor(queen, sticks).some((c) => c.otherAbove);
-  if (!covered) return false;
-  return hasSafeFirstMove(sticks) && solverWitness(sticks) !== null;
-}
-
-function validChildhood(sticks: Stick[]): boolean {
-  if (!onBoard(sticks) || !unambiguous(sticks) || !densityOk(sticks, 10, 30)) return false;
-  const base = sticks[0];
-  const overBase = crossingsFor(base, sticks).length;
-  if (overBase < 6) return false;
-  return hasSafeFirstMove(sticks) && solverWitness(sticks) !== null;
 }
 
 /**
- * Rigid seeded transform (mirror/rotate/shift) of a fallback layout.
- * Crossings, layering and solver witness are invariant under it, but the
- * pile looks different per seed instead of replaying identical geometry.
+ * Deterministic fallback: seed-search with fixed internal seeds until a
+ * valid pile for the level turns up. Only used if sampling exhausts its
+ * attempts; the search itself is deterministic, so a seed always yields
+ * the same pile.
  */
-function transformedFallback(sticks: Stick[], seed: string): Stick[] {
-  const rng = rngFromSeed(`fallback:${seed}`);
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const mirror = rng() < 0.5 ? -1 : 1;
-    const rot = (rng() - 0.5) * 0.7;
-    const shiftX = (rng() - 0.5) * 6;
-    const shiftY = (rng() - 0.5) * 6;
-    const cos = Math.cos(rot);
-    const sin = Math.sin(rot);
-    const moved = sticks.map((s) => {
-      const dx = (s.cx - 50) * mirror;
-      const dy = s.cy - 53;
-      return {
-        ...s,
-        cx: 50 + dx * cos - dy * sin + shiftX,
-        cy: 53 + dx * sin + dy * cos + shiftY,
-        angle: (mirror > 0 ? s.angle : Math.PI - s.angle) + rot,
-      };
-    });
-    if (onBoard(moved)) return moved;
+export function fallbackPile(level: number, seed: string): Pile {
+  const def = levelDef(level);
+  for (let i = 0; i < 200; i++) {
+    const rng = rngFromSeed(`fallback:${level}:${i}`);
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const sticks = candidate(rng, def);
+      if (sticks && validForLevel(sticks, def)) return { level, seed, sticks };
+    }
   }
-  return sticks;
+  // Should be unreachable; return the last candidate shape regardless so
+  // the game never hard-crashes. Tests assert validity across seeds.
+  const rng = rngFromSeed(`fallback:${level}:last`);
+  const sticks = candidate(rng, def) ?? [];
+  return { level, seed, sticks };
 }
 
-/** Hand-authored deterministic fallback, used only if sampling exhausts attempts. */
-export function fallbackPile(mode: Mode, seed: string): Pile {
-  if (mode === 'childhood') {
-    const sticks = [makeStick(0, 'base', 50, 56, 0, 0)];
-    const specs: Array<[number, number, number]> = [
-      [34, 50, 0.9], [42, 60, 2.2], [50, 48, 1.4], [58, 62, 0.5], [66, 50, 2.7],
-      [38, 64, 1.9], [62, 44, 1.1], [46, 44, 2.9], [54, 66, 0.2], [70, 60, 1.7],
-    ];
-    specs.forEach(([x, y, a], i) => sticks.push(makeStick(i + 1, 'small', x, y, a, i + 1)));
-    return { mode, seed, sticks: transformedFallback(sticks, seed) };
-  }
-  const sticks: Stick[] = [
-    makeStick(0, 'queen', 50, 50, 0.6, 0),
-    makeStick(1, 'small', 44, 44, 2.2, 12),
-    makeStick(2, 'medium', 56, 40, 1.5, 5),
-    makeStick(3, 'medium', 42, 60, 0.1, 8),
-    makeStick(4, 'small', 62, 58, 2.8, 3),
-    makeStick(5, 'small', 36, 38, 1.0, 9),
-    makeStick(6, 'small', 58, 66, 2.0, 2),
-    makeStick(7, 'small', 48, 34, 0.3, 10),
-    makeStick(8, 'small', 66, 42, 1.8, 6),
-    makeStick(9, 'small', 34, 56, 2.5, 4),
-    makeStick(10, 'small', 52, 52, 1.2, 11),
-    makeStick(11, 'small', 44, 68, 0.8, 7),
-    makeStick(12, 'small', 64, 68, 2.4, 1),
-  ];
-  return { mode, seed, sticks: transformedFallback(sticks, seed) };
-}
-
-export function generatePile(mode: Mode, seed: string): Pile {
-  const rng = rngFromSeed(`${mode}:${seed}`);
+export function generatePile(level: number, seed: string): Pile {
+  const def = levelDef(level);
+  const rng = rngFromSeed(`level${level}:${seed}`);
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const sticks = mode === 'classic' ? classicCandidate(rng) : childhoodCandidate(rng);
-    const ok = mode === 'classic' ? validClassic(sticks) : validChildhood(sticks);
-    if (ok) return { mode, seed, sticks };
+    const sticks = candidate(rng, def);
+    if (sticks && validForLevel(sticks, def)) return { level, seed, sticks };
   }
-  return fallbackPile(mode, seed);
+  return fallbackPile(level, seed);
 }

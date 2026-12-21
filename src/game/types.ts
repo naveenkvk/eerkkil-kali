@@ -1,5 +1,4 @@
-export type StickKind = 'small' | 'medium' | 'queen' | 'base';
-export type Mode = 'classic' | 'childhood';
+export type StickKind = 'small' | 'medium' | 'queen';
 
 export interface Stick {
   id: number;
@@ -16,8 +15,24 @@ export interface Stick {
   taken: boolean;
 }
 
+/**
+ * Extraction pose of the stick being maneuvered (v2): center, angle, and a
+ * height per end. Heights are in abstract "lift units": a crossing is fully
+ * cleared once the stick's height at that crossing reaches CLEAR_HEIGHT
+ * (see extraction.ts). The rest pose of a stick in the pile has heights 0.
+ */
+export interface Pose {
+  cx: number;
+  cy: number;
+  angle: number;
+  /** Height of the -end. */
+  hMinus: number;
+  /** Height of the +end. */
+  hPlus: number;
+}
+
 export interface Pile {
-  mode: Mode;
+  level: number;
   seed: string;
   sticks: Stick[];
 }
@@ -27,11 +42,19 @@ export const LENGTHS: Record<StickKind, number> = {
   small: 30,
   medium: 45,
   queen: 72,
-  base: 64,
 };
 export const POINTS: Record<StickKind, number> = {
   small: 10,
   medium: 50,
   queen: 100,
-  base: 0,
 };
+
+export function restPose(s: Stick): Pose {
+  return { cx: s.cx, cy: s.cy, angle: s.angle, hMinus: 0, hPlus: 0 };
+}
+
+/** Height of the stick at position s along its axis (-length/2 .. +length/2). */
+export function heightAt(pose: Pose, length: number, s: number): number {
+  const t = Math.max(0, Math.min(1, (s + length / 2) / length));
+  return pose.hMinus + (pose.hPlus - pose.hMinus) * t;
+}
