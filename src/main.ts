@@ -9,12 +9,12 @@ const app = document.getElementById('app')!;
 app.innerHTML = `
   <header>
     <div>
-      <h1>Eerkkil Kali <span class="ml">ഈർക്കിൽ കളി</span></h1>
+      <h1>Eerkkil Kali <span class="ml" lang="ml">ഈർക്കിൽ കളി</span></h1>
       <p class="tagline">Raaniyum Makkalum — slide each eerkkil free. Move another and… anangi!</p>
     </div>
     <div style="display:flex;gap:6px">
       <button class="icon-btn" id="helpBtn" aria-label="How to play">?</button>
-      <button class="icon-btn" id="muteBtn" aria-label="Toggle sound">Sound on</button>
+      <button class="icon-btn" id="muteBtn" aria-pressed="false">Sound on</button>
     </div>
   </header>
   <div class="modes" role="group" aria-label="Game mode">
@@ -37,7 +37,7 @@ app.innerHTML = `
       </div>
     </div>
   </div>
-  <div class="pressure" id="pressure" aria-hidden="true"><div id="pressureFill"></div></div>
+  <div class="pressure" id="pressure" role="meter" aria-label="Pressure on crossing sticks" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="pressureFill"></div></div>
   <p class="hint" id="hint">Tap a stick to select it, then drag an end along its length.</p>
   <div class="controls">
     <button id="cycleBtn">Next stick</button>
@@ -58,13 +58,14 @@ app.innerHTML = `
   </p>
   <div class="sr-only" aria-live="polite" id="live"></div>
   <div class="overlay" id="tutorial">
-    <div class="card">
-      <h2>How to play</h2>
+    <div class="card" role="dialog" aria-modal="true" aria-labelledby="tutorialTitle">
+      <h2 id="tutorialTitle">How to play</h2>
       <ol>
         <li><b>Tap</b> an eerkkil to select it. Use <b>Next stick</b> when sticks overlap.</li>
         <li><b>Drag an end along its length</b> to slide it out of the pile. Direction matters — crossings should slip off the trailing end.</li>
         <li>Watch the <b>pressure bar</b>: if a crossing stick moves too far — <b>anangi!</b> — the turn ends. Drag back to cancel safely.</li>
         <li>After your first take, <b>Pry</b> lifts you over one crossing with a taken stick.</li>
+        <li><b>Keyboard:</b> focus the board, then <b>N</b> next stick, <b>←/→</b> slide along the stick, <b>P</b> pry, <b>Esc</b> cancel.</li>
       </ol>
       <div class="row">
         <button id="tutorialStart">Start playing</button>
@@ -142,7 +143,7 @@ function newGame(mode: Mode, seed: string): void {
       ? 'The queen is under the pile. Tap a stick, then drag an end along its length.'
       : 'Clear the 10 tossed eerkkils without moving the base stick.',
   );
-  if (!reducedMotion) audio.scatter(state.sticks.length);
+  audio.scatter(state.sticks.length);
   syncUi();
   requestAnimationFrame(draw);
 }
@@ -195,6 +196,7 @@ function syncUi(): void {
     ? Math.min(1, state.evaluation.maxDisplacement / FOUL_THRESHOLD)
     : 0;
   $('pressureFill').style.width = `${pressure * 100}%`;
+  $('pressure').setAttribute('aria-valuenow', String(Math.round(pressure * 100)));
   $('pressure').classList.toggle('hot', pressure > 0.65);
 }
 
@@ -270,6 +272,7 @@ function applyProgress(dir: 1 | -1, progress: number): boolean {
     warnedThisDrag = true;
     audio.warn();
     setHint('Careful — a crossing stick is starting to move. Drag back to cancel.');
+    announce('Careful — a crossing stick is starting to move. Drag back to cancel.');
   }
   if (ev.foulId !== null) {
     foul(stick, ev);
@@ -306,7 +309,7 @@ function resize(): void {
 }
 
 function stickPath(s: Stick, cx: number, cy: number, angle: number, scale: number): void {
-  const widths: Record<Stick['kind'], number> = { small: 1.15, medium: 1.45, queen: 1.85, base: 1.5 };
+  const widths: Record<Stick['kind'], number> = { small: 1.15, medium: 1.62, queen: 1.85, base: 1.5 };
   const w = widths[s.kind] * scale;
   const half = (s.length / 2) * scale;
   const ux = Math.cos(angle);
@@ -404,7 +407,7 @@ function drawStick(s: Stick, scale: number, scatterT: number): void {
     ctx.beginPath();
     ctx.moveTo((bx + px * 0.95) * scale, (by + py * 0.95) * scale);
     ctx.lineTo((bx - px * 0.95) * scale, (by - py * 0.95) * scale);
-    ctx.strokeStyle = s.kind === 'queen' ? '#7a2e22' : '#4a3319';
+    ctx.strokeStyle = s.kind === 'queen' ? '#f2ede3' : '#4a3319';
     ctx.lineWidth = Math.max(1.5, 0.5 * scale);
     ctx.stroke();
   }
@@ -592,6 +595,7 @@ $('modeChildhood').addEventListener('click', () => newGame('childhood', randomSe
 const muteBtn = $('muteBtn');
 function syncMute(): void {
   muteBtn.textContent = audio.muted ? 'Sound off' : 'Sound on';
+  muteBtn.setAttribute('aria-pressed', String(audio.muted));
 }
 audio.muted = localStorage.getItem('eerkkil-muted') === '1';
 syncMute();
@@ -603,14 +607,37 @@ muteBtn.addEventListener('click', () => {
 });
 
 const tutorial = $('tutorial');
-function closeTutorial(): void {
+let tutorialInvoker: HTMLElement | null = null;
+function openTutorial(invoker: HTMLElement | null): void {
+  tutorialInvoker = invoker;
+  tutorial.classList.add('show');
+  $('tutorialStart').focus({ preventScroll: true });
+}
+function closeTutorial(focusBoard: boolean): void {
   tutorial.classList.remove('show');
   localStorage.setItem('eerkkil-tutorial-seen', '1');
+  if (focusBoard) canvas.focus({ preventScroll: true });
+  else if (tutorialInvoker) tutorialInvoker.focus({ preventScroll: true });
+  tutorialInvoker = null;
 }
-$('tutorialStart').addEventListener('click', closeTutorial);
-$('tutorialSkip').addEventListener('click', closeTutorial);
-$('helpBtn').addEventListener('click', () => tutorial.classList.add('show'));
-if (!localStorage.getItem('eerkkil-tutorial-seen')) tutorial.classList.add('show');
+$('tutorialStart').addEventListener('click', () => closeTutorial(true));
+$('tutorialSkip').addEventListener('click', () => closeTutorial(false));
+$('helpBtn').addEventListener('click', () => openTutorial($('helpBtn')));
+tutorial.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    closeTutorial(false);
+    ev.preventDefault();
+  } else if (ev.key === 'Tab') {
+    const focusables = [$('tutorialStart'), $('tutorialSkip')];
+    const idx = focusables.indexOf(document.activeElement as HTMLElement);
+    const next = ev.shiftKey
+      ? focusables[(idx <= 0 ? focusables.length : idx) - 1]
+      : focusables[(idx + 1) % focusables.length];
+    next.focus({ preventScroll: true });
+    ev.preventDefault();
+  }
+});
+if (!localStorage.getItem('eerkkil-tutorial-seen')) openTutorial(null);
 
 canvas.addEventListener('keydown', (ev) => {
   if (ev.key === 'ArrowLeft') {

@@ -259,6 +259,18 @@ button:focus-visible {
   outline-offset: 2px;
 }
 
+/* Gold is too light on cream surfaces; use ink there. */
+.banner button:focus-visible,
+.card button:focus-visible,
+.modes button[aria-pressed='true']:focus-visible {
+  outline-color: var(--ink);
+}
+
+canvas#board:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
+}
+
 .legend {
   display: flex;
   gap: 14px;
