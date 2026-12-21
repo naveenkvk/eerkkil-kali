@@ -266,9 +266,10 @@ button:focus-visible {
   outline-color: var(--ink);
 }
 
+/* Inset ring: the board wrapper clips overflow, so an outset ring is hidden. */
 canvas#board:focus-visible {
   outline: 3px solid var(--gold);
-  outline-offset: 2px;
+  outline-offset: -3px;
 }
 
 .legend {
