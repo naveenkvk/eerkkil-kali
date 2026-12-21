@@ -43,6 +43,12 @@ export const LENGTHS: Record<StickKind, number> = {
   medium: 45,
   queen: 72,
 };
+/** Rendered width per kind (world units). v1 values — do not change casually. */
+export const STICK_WIDTHS: Record<StickKind, number> = {
+  small: 1.15,
+  medium: 1.62,
+  queen: 1.85,
+};
 export const POINTS: Record<StickKind, number> = {
   small: 10,
   medium: 50,

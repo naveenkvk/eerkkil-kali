@@ -24,7 +24,13 @@ import { heightAt, restPose, type Pose, type Stick } from './types';
  * "moved" — anangi! — and the turn ends.
  */
 export const FOUL_THRESHOLD = 2.0;
-const RATE_ABOVE = 0.1;
+// Raised 0.10 -> 0.16 after v2 playtest (Dec 21, 2026): at 0.10, pulling
+// an under-stick toward an over-crossing near its top end dragged that
+// stick along nearly the whole length yet stayed under even the L1 budget
+// (disp ~2.04 vs 2.6) and collected. Dragging against a stick resting on
+// top must foul; direction/order (take the top stick first, or pull so the
+// crossing exits the near end) is the decision.
+const RATE_ABOVE = 0.16;
 // Raised 0.05 -> 0.08 in v1 (Dots balance review): below-crossings must drag
 // enough that direction and order stay real decisions.
 const RATE_BELOW = 0.08;
@@ -32,8 +38,15 @@ const RATE_BELOW = 0.08;
 export const CLEAR_HEIGHT = 1.0;
 /** Max lift height of one end (gesture/step clamp). */
 export const MAX_LIFT = 2.6;
-/** Displacement per unit of height gained under a stick resting on top. */
-const LIFT_PUSH_RATE = 1.1;
+/**
+ * Lift-push wedging coefficient: displacement = LIFT_PUSH_WEDGE * h^2 for
+ * height h gained at a crossing under a stick resting on top. Quadratic,
+ * so a small lift into the gap is cheap but approaching CLEAR_HEIGHT (1.0)
+ * shoves the over-stick by 3.2 — past every level's foul budget. At the
+ * old linear 1.1/unit, reaching clear height cost only ~1.1 and any
+ * under-stick could be lifted straight through the stick on top of it.
+ */
+const LIFT_PUSH_WEDGE = 3.2;
 /** Pry lifts the stick over one crossing: that crossing barely grips. */
 export const PRY_FACTOR = 0.12;
 
@@ -141,10 +154,12 @@ export function evaluatePose(
       const slip = Math.hypot(pCurr.x - pPrev.x, pCurr.y - pPrev.y);
       disp += rate * contactFactor * slip;
 
-      // Lift push: raising into a stick resting on top moves that stick.
+      // Lift push: raising into a stick resting on top wedges it upward;
+      // displacement grows quadratically with height at the crossing, so
+      // fouling happens before the height can clear the over-stick.
       if (otherAbove) {
         const hPrev = prevHeight.get(other.id) ?? heightAt(prev, stick.length, sPrev);
-        if (height > hPrev) disp += LIFT_PUSH_RATE * (height - hPrev);
+        if (height > hPrev) disp += LIFT_PUSH_WEDGE * (height * height - hPrev * hPrev);
       }
 
       raw.set(other.id, disp);
@@ -182,19 +197,25 @@ export function evaluatePose(
 
   // Clear: every crossing the stick STARTED with has exited or is cleared
   // by height, and the stick has actually moved out, not just twitched.
-  // (New plan-view overlaps at the destination don't block the take — once
-  // free of its original crossings the player lifts it away; they still
-  // grip/foul during the maneuver itself.) A stick that started free must
-  // travel further to count.
+  // A NEW crossing formed during the maneuver with a stick resting ON TOP
+  // also blocks the take while the moving stick is still under it (height
+  // below CLEAR_HEIGHT): ending a pull wedged under a stick you just ran
+  // into is not "clear", however brief the contact was. New overlaps with
+  // sticks BELOW don't block — the moving stick lies on top and lifts
+  // away. A stick that started free must travel further to count.
   const posedFinal: Stick = { ...stick, cx: target.cx, cy: target.cy, angle: target.angle };
   let planCrossings = 0;
   let heightClearedCrossings = 0;
+  let blockedByNewAboveCrossing = false;
   for (const other of others) {
-    if (!initialCrossingIds.has(other.id)) continue;
     const c = segmentCrossing(posedFinal, other);
-    if (c) {
+    if (!c) continue;
+    const heightCleared = heightAt(target, stick.length, c.sA) >= CLEAR_HEIGHT;
+    if (initialCrossingIds.has(other.id)) {
       planCrossings++;
-      if (heightAt(target, stick.length, c.sA) >= CLEAR_HEIGHT) heightClearedCrossings++;
+      if (heightCleared) heightClearedCrossings++;
+    } else if (other.z > stick.z && !heightCleared) {
+      blockedByNewAboveCrossing = true;
     }
   }
   const moved =
@@ -203,6 +224,7 @@ export function evaluatePose(
   const movedNeeded = initialCrossings > 0 ? 2.5 : 8;
   const clear =
     foulId === null &&
+    !blockedByNewAboveCrossing &&
     moved >= movedNeeded &&
     (planCrossings === 0 || heightClearedCrossings === planCrossings);
 

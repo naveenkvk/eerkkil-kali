@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allCrossings, crossingsFor } from '../src/game/geometry';
+import { allCrossings, crossingsFor, stickOutline } from '../src/game/geometry';
 import {
   evaluateDrag,
   evaluatePose,
@@ -10,7 +10,8 @@ import {
 } from '../src/game/extraction';
 import { fallbackPile, generatePile, queenCoverCount, validForLevel } from '../src/game/generator';
 import { LEVELS, levelDef } from '../src/game/levels';
-import { restPose, type Stick } from '../src/game/types';
+import css from '../src/style.css?raw';
+import { BOARD, LENGTHS, STICK_WIDTHS, restPose, type Stick } from '../src/game/types';
 
 function stick(partial: Partial<Stick> & { id: number }): Stick {
   return {
@@ -136,7 +137,7 @@ describe('slide extraction (v1 behavior preserved)', () => {
 
   it('level foul budget is honored (same drag, L1 forgiving vs L5 strict)', () => {
     const target = stick({ id: 0, z: 0 });
-    const crosser = stick({ id: 1, cx: 58, angle: Math.PI / 2, z: 1 });
+    const crosser = stick({ id: 1, cx: 53, angle: Math.PI / 2, z: 1 });
     const sticks = [target, crosser];
     const pose = { ...restPose(target), cx: target.cx + 30 };
     const l1 = evaluatePose(target, sticks, pose, { foulBudget: levelDef(1).foulBudget });
@@ -276,5 +277,65 @@ describe('determinism / replay', () => {
       expect(res.evaluation.foulId).toBeNull();
     }
     expect(crossingsFor(target, sticks)).toHaveLength(2);
+  });
+});
+
+describe('v2 playtest regressions (Dec 21, 2026)', () => {
+  it('stick size matches v1 exactly: lengths, widths, board scale', () => {
+    // v1 (commit 03eb077): LENGTHS 30/45/72 on a 100x100 board, rendered
+    // widths 1.15/1.62/1.85, board-wrap width calc(100dvh - 390px).
+    expect(LENGTHS).toEqual({ small: 30, medium: 45, queen: 72 });
+    expect(STICK_WIDTHS).toEqual({ small: 1.15, medium: 1.62, queen: 1.85 });
+    expect(BOARD).toBe(100);
+    expect(css).toContain('width: min(100%, max(280px, calc(100dvh - 390px)))');
+    // Rendered outline in world units: butt width = v1 width, tip = 0.32x.
+    // (v2 scaled the perpendicular offset twice, making sticks ~3-4x fat.)
+    for (const kind of ['small', 'medium', 'queen'] as const) {
+      const [b0, t0, t1, b1] = stickOutline({ x: 20, y: 50 }, { x: 80, y: 50 }, kind);
+      expect(Math.abs(b0.y - b1.y)).toBeCloseTo(STICK_WIDTHS[kind], 10);
+      expect(Math.abs(t0.y - t1.y)).toBeCloseTo(STICK_WIDTHS[kind] * 0.32, 10);
+    }
+  });
+
+  it('pulling an under-stick toward an over-crossing near its top fouls, even on L1', () => {
+    // Naveen's scenario: stick under another, pulled in the direction of
+    // the top end where the over-stick crosses — it obviously drags the
+    // over-stick along the whole length, so it must foul, not collect.
+    const target = stick({ id: 0, z: 0 });
+    const above = stick({ id: 1, cx: 60, angle: Math.PI / 2, z: 5 }); // crossing at s=+10
+    const sticks = [target, above];
+    const ev = evaluatePose(target, sticks, { ...restPose(target), cx: 80 }, {
+      foulBudget: levelDef(1).foulBudget,
+    });
+    expect(ev.foulId).toBe(1);
+    expect(ev.clear).toBe(false);
+  });
+
+  it('lifting an under-stick up through an over-crossing fouls before it clears', () => {
+    const target = stick({ id: 0, z: 0 });
+    const above = stick({ id: 1, cx: 60, angle: Math.PI / 2, z: 5 });
+    const sticks = [target, above];
+    const ev = evaluatePose(
+      target,
+      sticks,
+      { ...restPose(target), cx: 80, hPlus: 1.8 },
+      { foulBudget: levelDef(1).foulBudget },
+    );
+    expect(ev.foulId).toBe(1);
+    expect(ev.clear).toBe(false);
+  });
+
+  it('a new over-crossing formed during the pull blocks the take', () => {
+    // Initial crossing near the -end exits quickly pulling +; a second
+    // over-stick ahead is crossed mid-pull. Ending the maneuver still
+    // under that stick must not count as clear.
+    const target = stick({ id: 0, z: 0 });
+    const initial = stick({ id: 1, cx: 38, angle: Math.PI / 2, z: 5 });
+    const ahead = stick({ id: 2, cx: 78, angle: Math.PI / 2, z: 6 });
+    const sticks = [target, initial, ahead];
+    const ev = evaluatePose(target, sticks, { ...restPose(target), cx: 74 }, {
+      foulBudget: levelDef(1).foulBudget,
+    });
+    expect(ev.clear).toBe(false);
   });
 });

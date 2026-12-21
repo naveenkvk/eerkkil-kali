@@ -1,6 +1,6 @@
 import './style.css';
 import { GameAudio } from './audio';
-import { crossingsFor, distanceToStick, type Pt } from './game/geometry';
+import { crossingsFor, distanceToStick, stickOutline, type Pt } from './game/geometry';
 import { evaluatePose, MAX_LIFT, type PoseEvaluation } from './game/extraction';
 import { generatePile } from './game/generator';
 import { LEVELS, levelDef } from './game/levels';
@@ -461,19 +461,12 @@ function poseEndpoints(s: Stick, p: DrawPose): [Pt, Pt] {
 }
 
 function stickPathBetween(s: Stick, p0: Pt, p1: Pt, scale: number, widthScale = 1): void {
-  const widths: Record<Stick['kind'], number> = { small: 1.15, medium: 1.62, queen: 1.85 };
-  const w = widths[s.kind] * scale * widthScale;
-  const dx = p1.x - p0.x;
-  const dy = p1.y - p0.y;
-  const len = Math.hypot(dx, dy) || 1;
-  const px = (-dy / len) * scale;
-  const py = (dx / len) * scale;
   // Tapered: thick butt at -end, thin tip at +end (coconut midrib).
+  // Outline is in world units; scale applied exactly once (v1 proportions).
+  const outline = stickOutline(p0, p1, s.kind, widthScale);
   ctx.beginPath();
-  ctx.moveTo(p0.x * scale + px * (w / 2), p0.y * scale + py * (w / 2));
-  ctx.lineTo(p1.x * scale + px * (w * 0.16), p1.y * scale + py * (w * 0.16));
-  ctx.lineTo(p1.x * scale - px * (w * 0.16), p1.y * scale - py * (w * 0.16));
-  ctx.lineTo(p0.x * scale - px * (w / 2), p0.y * scale - py * (w / 2));
+  ctx.moveTo(outline[0].x * scale, outline[0].y * scale);
+  for (const p of outline.slice(1)) ctx.lineTo(p.x * scale, p.y * scale);
   ctx.closePath();
 }
 

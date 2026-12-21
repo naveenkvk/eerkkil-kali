@@ -142,7 +142,7 @@ h1 .ml {
 .board-wrap {
   position: relative;
   /* Keep controls reachable without scrolling on short desktop windows. */
-  width: min(100%, max(280px, calc(100dvh - 500px)));
+  width: min(100%, max(280px, calc(100dvh - 390px)));
   margin: 0 auto;
   border-radius: 18px;
   overflow: hidden;

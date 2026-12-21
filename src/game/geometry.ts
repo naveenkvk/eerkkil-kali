@@ -1,4 +1,4 @@
-import type { Stick } from './types';
+import { STICK_WIDTHS, type Stick, type StickKind } from './types';
 
 export interface Pt {
   x: number;
@@ -99,4 +99,25 @@ export function distanceToStick(p: Pt, s: Stick): { dist: number; along: number 
   const px = s.cx + ux * along;
   const py = s.cy + uy * along;
   return { dist: Math.hypot(p.x - px, p.y - py), along };
+}
+
+/**
+ * Tapered stick outline in WORLD units (thick butt at p0, thin tip at p1):
+ * butt width = STICK_WIDTHS[kind], tip width = 0.32 * that. The renderer
+ * multiplies by the board scale exactly once. (v2 originally scaled the
+ * perpendicular offset a second time, rendering sticks ~scale× too fat.)
+ */
+export function stickOutline(p0: Pt, p1: Pt, kind: StickKind, widthScale = 1): [Pt, Pt, Pt, Pt] {
+  const w = STICK_WIDTHS[kind] * widthScale;
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const px = -dy / len;
+  const py = dx / len;
+  return [
+    { x: p0.x + px * (w / 2), y: p0.y + py * (w / 2) },
+    { x: p1.x + px * (w * 0.16), y: p1.y + py * (w * 0.16) },
+    { x: p1.x - px * (w * 0.16), y: p1.y - py * (w * 0.16) },
+    { x: p0.x - px * (w / 2), y: p0.y - py * (w / 2) },
+  ];
 }
