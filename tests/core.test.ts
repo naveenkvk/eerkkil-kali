@@ -118,4 +118,26 @@ describe('generator variety', () => {
     }
     expect(seen.size).toBeGreaterThanOrEqual(18);
   });
+
+  it('childhood seeds produce varied piles, not a repeated fallback', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 100; i++) {
+      const pile = generatePile('childhood', `review-${i}`);
+      seen.add(JSON.stringify(pile.sticks.map((s) => [s.cx.toFixed(2), s.cy.toFixed(2), s.angle.toFixed(3)])));
+      const base = pile.sticks.find((s) => s.kind === 'base')!;
+      expect(crossingsFor(base, pile.sticks).length).toBeGreaterThanOrEqual(6);
+      expect(solverWitness(pile.sticks)).toHaveLength(10);
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(98);
+  });
+
+  it('fallback piles vary by seed while staying clearable', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 20; i++) {
+      const pile = fallbackPile('childhood', `fb-${i}`);
+      seen.add(JSON.stringify(pile.sticks.map((s) => [s.cx.toFixed(2), s.cy.toFixed(2)])));
+      expect(solverWitness(pile.sticks)).toHaveLength(10);
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(18);
+  });
 });

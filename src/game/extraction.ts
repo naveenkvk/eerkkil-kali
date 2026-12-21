@@ -15,7 +15,11 @@ import type { Stick } from './types';
  */
 export const FOUL_THRESHOLD = 2.0;
 const RATE_ABOVE = 0.10;
-const RATE_BELOW = 0.05;
+// Raised 0.05 -> 0.08 (Dots balance review): at 0.05, top-first order
+// cleared every probed seed without Pry; below-crossings must drag enough
+// that direction and order stay real decisions. Solver witness still
+// guarantees every generated pile is clearable.
+const RATE_BELOW = 0.08;
 /** Pry lifts the stick over one crossing: that crossing barely grips. */
 export const PRY_FACTOR = 0.12;
 

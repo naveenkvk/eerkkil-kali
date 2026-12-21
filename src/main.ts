@@ -189,7 +189,8 @@ function syncUi(): void {
   $('pryBtn').textContent = state.pryArmed ? 'Pry armed' : 'Pry';
   ($('stepBackBtn') as HTMLButtonElement).disabled = !sel || state.gameOver;
   ($('stepFwdBtn') as HTMLButtonElement).disabled = !sel || state.gameOver;
-  ($('cancelBtn') as HTMLButtonElement).disabled = state.dragProgress <= 0;
+  ($('cancelBtn') as HTMLButtonElement).disabled = state.gameOver || state.dragProgress <= 0;
+  ($('cycleBtn') as HTMLButtonElement).disabled = state.gameOver;
   const pressure = state.evaluation
     ? Math.min(1, state.evaluation.maxDisplacement / FOUL_THRESHOLD)
     : 0;
@@ -203,7 +204,9 @@ function endTurn(title: string, text: string): void {
   $('bannerTitle').textContent = title;
   $('bannerText').textContent = text;
   banner.classList.add('show');
+  setHint('Turn over — retry the same pile or take a new toss.');
   announce(`${title} ${text}`);
+  $('retryBtn').focus({ preventScroll: true });
   syncUi();
   draw();
 }
@@ -282,6 +285,7 @@ function applyProgress(dir: 1 | -1, progress: number): boolean {
 }
 
 function cancelDrag(): void {
+  if (state.gameOver) return; // foul state is frozen; Cancel must not clear it
   state.dragProgress = 0;
   state.evaluation = null;
   warnedThisDrag = false;
@@ -543,6 +547,7 @@ $('cycleBtn').addEventListener('click', () => {
 });
 
 $('pryBtn').addEventListener('click', () => {
+  if (state.gameOver) return;
   state.pryArmed = !state.pryArmed;
   setHint(
     state.pryArmed
@@ -556,7 +561,11 @@ $('stepBackBtn').addEventListener('click', () => step(-1));
 $('stepFwdBtn').addEventListener('click', () => step(1));
 function step(dir: 1 | -1): void {
   if (!selected() || state.gameOver) return;
-  const next = state.dragDir === dir ? state.dragProgress + 3 : 3;
+  // Fine steps once pressure builds, so one coarse step cannot jump from
+  // warning straight past the foul threshold.
+  const pressure = state.evaluation ? state.evaluation.maxDisplacement / FOUL_THRESHOLD : 0;
+  const size = pressure > 0.5 ? 1.25 : 3;
+  const next = state.dragDir === dir ? state.dragProgress + size : size;
   applyProgress(dir, next);
 }
 $('cancelBtn').addEventListener('click', cancelDrag);

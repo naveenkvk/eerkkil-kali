@@ -72,6 +72,8 @@ h1 .ml {
   font-size: 0.85rem;
   cursor: pointer;
   padding: 0 10px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .scorebar {
@@ -136,6 +138,9 @@ h1 .ml {
 
 .board-wrap {
   position: relative;
+  /* Keep controls reachable without scrolling on short desktop windows. */
+  width: min(100%, max(280px, calc(100dvh - 390px)));
+  margin: 0 auto;
   border-radius: 18px;
   overflow: hidden;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
