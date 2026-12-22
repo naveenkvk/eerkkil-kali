@@ -74,7 +74,7 @@ app.innerHTML = `
       <ol>
         <li><b>Tap</b> an eerkkil to select it. Use <b>Next stick</b> when sticks overlap.</li>
         <li><b>Drag it free</b> — along its length to <b>slide</b>, sideways from an end to <b>pivot</b> it around the other end, or drag an end <b>up to lift</b> it, then pull. Grab the middle to move it at any angle. The <b>Auto / Slide / Pivot / Lift</b> chips force one maneuver; the step buttons nudge it.</li>
-        <li>Lifting an end that has sticks resting on it pushes those sticks — lift the end that is on top, and lift gently. Watch the <b>pressure bar</b>: if a crossing stick moves too far — <b>anangi!</b> — the turn ends. Drag back or release to cancel safely.</li>
+        <li>Lifting an end that has sticks resting on it pushes those sticks — lift the end that is on top, and lift gently. Pulling a stick toward a crossing that sits on top of it drags that stick — pull so crossings slip off the trailing end instead. Watch the <b>pressure bar</b>: if a crossing stick moves too far — <b>anangi!</b> — the turn ends. Drag back or release to cancel safely.</li>
         <li><b>Pry</b> uses a taken stick to lift you over one crossing (the rest still count). Higher levels limit pry uses.</li>
         <li>Reach the level's <b>pass score</b> in one toss to unlock the next level. 300 is a perfect clear.</li>
         <li><b>Keyboard:</b> focus the board, then <b>N</b> next stick, <b>←/→</b> slide, <b>Q/E</b> pivot, <b>W/S</b> lift/lower end, <b>1–4</b> maneuver chips, <b>P</b> pry, <b>Esc</b> cancel.</li>
@@ -1122,6 +1122,27 @@ tutorial.addEventListener('keydown', (ev) => {
   }
 });
 if (localStorage.getItem('eerkkil-tutorial-seen') !== '2') openTutorial(null);
+
+// The end-of-turn banner is an alertdialog over a frozen page: trap Tab
+// among its visible buttons so keyboard/SR users can't tab behind it.
+// Escape does not dismiss a finished turn; it returns focus to Retry.
+banner.addEventListener('keydown', (ev) => {
+  if (!banner.classList.contains('show')) return;
+  const focusables = [$('nextLevelBtn'), $('retryBtn'), $('newTossBtn')].filter(
+    (b) => !(b as HTMLButtonElement).hidden,
+  );
+  if (ev.key === 'Escape') {
+    $('retryBtn').focus({ preventScroll: true });
+    ev.preventDefault();
+  } else if (ev.key === 'Tab') {
+    const idx = focusables.indexOf(document.activeElement as HTMLElement);
+    const next = ev.shiftKey
+      ? focusables[(idx <= 0 ? focusables.length : idx) - 1]
+      : focusables[(idx + 1) % focusables.length];
+    next.focus({ preventScroll: true });
+    ev.preventDefault();
+  }
+});
 
 canvas.addEventListener('keydown', (ev) => {
   const key = ev.key.toLowerCase();
