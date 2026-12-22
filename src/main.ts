@@ -5,6 +5,16 @@ import { evaluatePose, MAX_LIFT, type PoseEvaluation } from './game/extraction';
 import { generatePile } from './game/generator';
 import { LEVELS, levelDef } from './game/levels';
 import { restPose, type Pose, type Stick } from './game/types';
+import {
+  clampView,
+  defaultView,
+  panBy,
+  screenToWorld,
+  TILTED_TILT_Y,
+  TOP_TILT_Y,
+  zoomAt,
+  type ViewState,
+} from './game/view';
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
@@ -50,6 +60,11 @@ app.innerHTML = `
     <button id="chipPivot" aria-pressed="false">Pivot</button>
     <button id="chipLift" aria-pressed="false">Lift</button>
   </div>
+  <div class="controls" role="group" aria-label="View">
+    <button id="tiltBtn" aria-pressed="false">Tilt view</button>
+    <button id="focusBtn" disabled>Focus stick</button>
+    <button id="resetViewBtn">Reset view</button>
+  </div>
   <div class="controls">
     <button id="cycleBtn">Next stick</button>
     <button id="pryBtn" disabled>Pry</button>
@@ -77,7 +92,8 @@ app.innerHTML = `
         <li>Lifting an end that has sticks resting on it pushes those sticks — lift the end that is on top, and lift gently. Pulling a stick toward a crossing that sits on top of it drags that stick — pull so crossings slip off the trailing end instead. Watch the <b>pressure bar</b>: if a crossing stick moves too far — <b>anangi!</b> — the turn ends. Drag back or release to cancel safely.</li>
         <li><b>Pry</b> uses a taken stick to lift you over one crossing (the rest still count). Higher levels limit pry uses.</li>
         <li>Reach the level's <b>pass score</b> in one toss to unlock the next level. 300 is a perfect clear.</li>
-        <li><b>Keyboard:</b> focus the board, then <b>N</b> next stick, <b>←/→</b> slide, <b>Q/E</b> pivot, <b>W/S</b> lift/lower end, <b>1–4</b> maneuver chips, <b>P</b> pry, <b>Esc</b> cancel.</li>
+        <li><b>View:</b> <b>pinch</b> to zoom (or mouse wheel), drag empty floor to pan, <b>double-tap</b> or <b>Reset view</b> to go back, <b>Focus stick</b> zooms to the selected eerkkil, and <b>Tilt view</b> angles the board so lift and layering read with more depth.</li>
+        <li><b>Keyboard:</b> focus the board, then <b>N</b> next stick, <b>←/→</b> slide, <b>Q/E</b> pivot, <b>W/S</b> lift/lower end, <b>1–4</b> maneuver chips, <b>P</b> pry, <b>+/-</b> zoom, <b>0</b> reset view, <b>T</b> tilt, <b>Esc</b> cancel.</li>
       </ol>
       <div class="row">
         <button id="tutorialStart">Start playing</button>
@@ -129,12 +145,61 @@ let state: GameState;
 let pointer: {
   id: number;
   start: Pt;
+  startScreen: Pt;
   dragging: boolean;
   grabAlong: number;
   basePose: Pose;
   intent: 'slide' | 'pivot' | 'lift' | 'free' | null;
 } | null = null;
 let lastTap: Pt | null = null;
+
+// ---------- View (zoom / pan / tilt; transform only, model untouched) ----------
+let tilted = localStorage.getItem('eerkkil-tilt') === '1';
+let view: ViewState = defaultView(tilted ? TILTED_TILT_Y : TOP_TILT_Y);
+let tiltAnim: { from: number; to: number; start: number } | null = null;
+const activePointers = new Map<number, Pt>(); // pointerId -> screen pt (0..100)
+const ignoredPointers = new Set<number>(); // extra fingers that must not hijack a drag
+let pinch: { ids: [number, number]; prevDist: number; prevMid: Pt } | null = null;
+let panDrag: { id: number; startScreen: Pt; startView: ViewState; moved: boolean } | null = null;
+let lastTapAt = 0;
+let lastTapScreen: Pt | null = null;
+
+function syncViewUi(): void {
+  const btn = $('tiltBtn');
+  btn.setAttribute('aria-pressed', String(tilted));
+  btn.textContent = tilted ? 'Top view' : 'Tilt view';
+  ($('focusBtn') as HTMLButtonElement).disabled = !selected();
+}
+
+function setTilt(next: boolean, announceIt = true): void {
+  tilted = next;
+  localStorage.setItem('eerkkil-tilt', tilted ? '1' : '0');
+  const to = tilted ? TILTED_TILT_Y : TOP_TILT_Y;
+  if (reducedMotion) {
+    view = clampView({ ...view, tiltY: to });
+    tiltAnim = null;
+  } else {
+    tiltAnim = { from: view.tiltY, to, start: performance.now() };
+  }
+  syncViewUi();
+  if (announceIt) announce(tilted ? 'Tilted view.' : 'Top view.');
+  requestAnimationFrame(draw);
+}
+
+function resetView(announceIt = true): void {
+  view = defaultView(view.tiltY);
+  if (announceIt) announce('View reset.');
+  draw();
+}
+
+function focusSelected(): void {
+  const sel = selected();
+  if (!sel) return;
+  const pose = currentPose(sel);
+  view = clampView({ ...view, zoom: Math.max(view.zoom, 2), cx: pose.cx, cy: pose.cy });
+  announce(`Zoomed to the ${sel.kind} stick.`);
+  draw();
+}
 let warnedThisDrag = false;
 
 // ---------- Persistence ----------
@@ -197,6 +262,7 @@ function newGame(level: number, seed: string, animKind: AnimKind | null): void {
         ? { kind: animKind, start: performance.now(), whooshPlayed: false, landed: new Set() }
         : null,
   };
+  view = defaultView(view.tiltY);
   localStorage.setItem('eerkkil-level', String(level));
   banner.classList.remove('show');
   const def = levelDef(level);
@@ -303,6 +369,7 @@ function syncUi(): void {
   $('pressure').setAttribute('aria-valuenow', String(Math.round(pressure * 100)));
   $('pressure').classList.toggle('hot', pressure > 0.65);
   ($('skipTossBtn') as HTMLButtonElement).hidden = !(state.anim && state.anim.kind === 'toss');
+  syncViewUi();
 }
 
 function endTurn(title: string, text: string): void {
@@ -447,7 +514,9 @@ function poseEndpoints(s: Stick, p: DrawPose): [Pt, Pt] {
   const projHalf = half * Math.cos(tilt);
   const ux = Math.cos(p.angle);
   const uy = Math.sin(p.angle);
-  const rise = 2.0; // world units of screen rise per lift unit
+  // World units of rise per lift unit; grows as tilt foreshortens Y so
+  // lifted ends separate from their shadows with visible depth.
+  const rise = (2.0 * (1 + (1 - view.tiltY) * 2.2)) / view.tiltY;
   return [
     {
       x: p.cx - ux * projHalf,
@@ -629,8 +698,8 @@ function drawHand(grip: Pt, scale: number, open: number): void {
   ctx.beginPath();
   ctx.moveTo((grip.x - 6.5) * scale, (grip.y + 4) * scale);
   ctx.lineTo((grip.x + 6.5) * scale, (grip.y + 4) * scale);
-  ctx.lineTo((grip.x + 9) * scale, 104 * scale);
-  ctx.lineTo((grip.x - 9) * scale, 104 * scale);
+  ctx.lineTo((grip.x + 11) * scale, 150 * scale);
+  ctx.lineTo((grip.x - 11) * scale, 150 * scale);
   ctx.closePath();
   ctx.fill();
   // Palm.
@@ -740,23 +809,41 @@ function draw(): void {
   const size = canvas.width;
   if (size === 0) return;
   const scale = size / 100;
-  // Oxide-red polished verandah floor.
-  const floor = ctx.createRadialGradient(size / 2, size / 2, size * 0.1, size / 2, size / 2, size * 0.75);
+  // Tilt transition (instant under reduced motion, handled in setTilt).
+  if (tiltAnim) {
+    const t = clamp01((performance.now() - tiltAnim.start) / 350);
+    view = clampView({ ...view, tiltY: lerp(tiltAnim.from, tiltAnim.to, easeInOut(t)) });
+    if (t >= 1) tiltAnim = null;
+  }
+  // Surround beyond the board plane (visible when tilted).
+  ctx.fillStyle = '#2e1710';
+  ctx.fillRect(0, 0, size, size);
+  ctx.save();
+  ctx.translate(size / 2, size / 2);
+  ctx.scale(view.zoom, view.zoom * view.tiltY);
+  ctx.translate(-view.cx * scale, -view.cy * scale);
+  // Oxide-red polished verandah floor (the 100x100 board plane).
+  const floor = ctx.createRadialGradient(50 * scale, 50 * scale, 10 * scale, 50 * scale, 50 * scale, 75 * scale);
   floor.addColorStop(0, '#7a2e22');
   floor.addColorStop(1, '#4e1d15');
   ctx.fillStyle = floor;
-  ctx.fillRect(0, 0, size, size);
+  ctx.fillRect(0, 0, 100 * scale, 100 * scale);
   ctx.strokeStyle = 'rgba(0,0,0,0.16)';
   ctx.lineWidth = Math.max(1, 0.25 * scale);
   for (let i = 1; i < 4; i++) {
     ctx.beginPath();
-    ctx.moveTo((size / 4) * i, 0);
-    ctx.lineTo((size / 4) * i, size);
+    ctx.moveTo(25 * i * scale, 0);
+    ctx.lineTo(25 * i * scale, 100 * scale);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(0, (size / 4) * i);
-    ctx.lineTo(size, (size / 4) * i);
+    ctx.moveTo(0, 25 * i * scale);
+    ctx.lineTo(100 * scale, 25 * i * scale);
     ctx.stroke();
+  }
+  if (view.tiltY < 0.999) {
+    ctx.strokeStyle = 'rgba(242,237,227,0.25)';
+    ctx.lineWidth = Math.max(1, 0.3 * scale);
+    ctx.strokeRect(0, 0, 100 * scale, 100 * scale);
   }
 
   let animT = 1;
@@ -798,7 +885,8 @@ function draw(): void {
     drawStick(s, pose, scale);
   }
   if (state.anim && state.anim.kind === 'toss') drawAnimHand(animT, scale);
-  if (state.anim) requestAnimationFrame(draw);
+  ctx.restore();
+  if (state.anim || tiltAnim) requestAnimationFrame(draw);
 }
 
 function skipAnim(): void {
@@ -811,11 +899,39 @@ $('skipTossBtn').addEventListener('click', skipAnim);
 
 // ---------- Input ----------
 
-function toWorld(ev: PointerEvent): Pt {
+/** Screen point normalized to 0..100 across the canvas. */
+function toScreen(ev: PointerEvent): Pt {
   const rect = canvas.getBoundingClientRect();
   return {
     x: ((ev.clientX - rect.left) / rect.width) * 100,
     y: ((ev.clientY - rect.top) / rect.height) * 100,
+  };
+}
+
+function noteTap(screenPt: Pt): void {
+  const now = performance.now();
+  const isDouble =
+    lastTapScreen !== null &&
+    now - lastTapAt < 350 &&
+    Math.hypot(screenPt.x - lastTapScreen.x, screenPt.y - lastTapScreen.y) < 7;
+  lastTapAt = now;
+  lastTapScreen = screenPt;
+  if (isDouble && (view.zoom > 1.01 || view.cx !== 50 || view.cy !== 50)) {
+    lastTapAt = 0;
+    lastTapScreen = null;
+    resetView();
+  }
+}
+
+function startPinch(secondId: number, secondPt: Pt): void {
+  const first = [...activePointers.entries()][0];
+  if (!first) return;
+  const [firstId, firstPt] = first;
+  activePointers.set(secondId, secondPt);
+  pinch = {
+    ids: [firstId, secondId],
+    prevDist: Math.hypot(secondPt.x - firstPt.x, secondPt.y - firstPt.y) || 1,
+    prevMid: { x: (firstPt.x + secondPt.x) / 2, y: (firstPt.y + secondPt.y) / 2 },
   };
 }
 
@@ -862,17 +978,42 @@ function poseEndPoint(stick: Stick, pose: Pose, end: 1 | -1): Pt {
 }
 
 canvas.addEventListener('pointerdown', (ev) => {
+  const screenPt = toScreen(ev);
   if (state.anim) {
     skipAnim();
     return;
   }
-  if (state.gameOver) return;
-  const p = toWorld(ev);
+  // Second finger: pinch-zoom, unless a stick drag is already active —
+  // then the extra finger is ignored so it can never hijack or foul.
+  if (pinch) {
+    ignoredPointers.add(ev.pointerId);
+    return;
+  }
+  if (pointer && pointer.dragging) {
+    ignoredPointers.add(ev.pointerId);
+    return;
+  }
+  if (pointer || panDrag) {
+    // First finger hasn't started a drag yet: convert to pinch, no penalty.
+    pointer = null;
+    panDrag = null;
+    canvas.setPointerCapture(ev.pointerId);
+    startPinch(ev.pointerId, screenPt);
+    return;
+  }
+  const p = screenToWorld(view, screenPt);
   lastTap = p;
-  const candidates = candidatesAt(p);
+  const candidates = state.gameOver ? [] : candidatesAt(p);
   const sel = selected();
   const target = sel && candidates.some((c) => c.id === sel.id) ? sel : candidates[0];
-  if (!target) return;
+  canvas.setPointerCapture(ev.pointerId);
+  activePointers.set(ev.pointerId, screenPt);
+  if (!target) {
+    // Empty floor: pan candidate (moves only when zoomed; a tap can
+    // still double-tap-reset). Also the desktop mouse drag-pan path.
+    panDrag = { id: ev.pointerId, startScreen: screenPt, startView: view, moved: false };
+    return;
+  }
   if (!sel || target.id !== sel.id) selectStick(target);
   const grabAlong = distanceToStick(p, target).along;
   if (Math.abs(grabAlong) > target.length * 0.25) {
@@ -881,29 +1022,60 @@ canvas.addEventListener('pointerdown', (ev) => {
   pointer = {
     id: ev.pointerId,
     start: p,
+    startScreen: screenPt,
     dragging: false,
     grabAlong,
     basePose: currentPose(target),
     intent: null,
   };
-  canvas.setPointerCapture(ev.pointerId);
 });
 
 canvas.addEventListener('pointermove', (ev) => {
-  if (!pointer || ev.pointerId !== pointer.id || state.gameOver || state.anim) return;
+  if (ignoredPointers.has(ev.pointerId) || state.anim) return;
+  const screenPt = toScreen(ev);
+  if (activePointers.has(ev.pointerId)) activePointers.set(ev.pointerId, screenPt);
+  if (pinch && pinch.ids.includes(ev.pointerId)) {
+    const [a, b] = pinch.ids.map((id) => activePointers.get(id));
+    if (!a || !b) return;
+    const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    view = zoomAt(view, mid, dist / pinch.prevDist);
+    view = panBy(view, mid.x - pinch.prevMid.x, mid.y - pinch.prevMid.y);
+    pinch.prevDist = dist;
+    pinch.prevMid = mid;
+    draw();
+    return;
+  }
+  if (panDrag && ev.pointerId === panDrag.id) {
+    const dxs = screenPt.x - panDrag.startScreen.x;
+    const dys = screenPt.y - panDrag.startScreen.y;
+    if (Math.hypot(dxs, dys) > 1.2) panDrag.moved = true;
+    if (panDrag.moved && view.zoom > 1.01) {
+      view = panBy(panDrag.startView, dxs, dys);
+      draw();
+    }
+    return;
+  }
+  if (!pointer || ev.pointerId !== pointer.id || state.gameOver) return;
   const stick = selected();
   if (!stick) return;
-  const p = toWorld(ev);
+  const p = screenToWorld(view, screenPt);
   const dx = p.x - pointer.start.x;
   const dy = p.y - pointer.start.y;
+  // Screen-space delta drives threshold/intent/lift so feel is the same
+  // at any zoom/tilt; world delta drives the pose itself.
+  const sdx = screenPt.x - pointer.startScreen.x;
+  const sdy = screenPt.y - pointer.startScreen.y;
   const base = pointer.basePose;
   const axis = { x: Math.cos(base.angle), y: Math.sin(base.angle) };
   const perp = { x: -axis.y, y: axis.x };
   const axisProj = dx * axis.x + dy * axis.y;
   const perpProj = dx * perp.x + dy * perp.y;
-  const up = -dy;
+  const sAxisProj = sdx * axis.x + sdy * axis.y;
+  const sPerpProj = sdx * perp.x + sdy * perp.y;
+  const up = -sdy;
 
-  if (!pointer.dragging && Math.hypot(dx, dy) < 1.4) return;
+  if (!pointer.dragging && Math.hypot(sdx, sdy) < 1.4) return;
 
   // Resolve maneuver intent once, then lock it for this drag.
   if (!pointer.intent) {
@@ -911,9 +1083,9 @@ canvas.addEventListener('pointermove', (ev) => {
       pointer.intent = state.chip;
     } else if (Math.abs(pointer.grabAlong) <= stick.length * 0.25) {
       pointer.intent = 'free';
-    } else if (up > 2.5 && up >= Math.abs(perpProj) && up >= Math.abs(axisProj) * 0.9) {
+    } else if (up > 2.5 && up >= Math.abs(sPerpProj) && up >= Math.abs(sAxisProj) * 0.9) {
       pointer.intent = 'lift';
-    } else if (Math.abs(perpProj) > Math.abs(axisProj)) {
+    } else if (Math.abs(sPerpProj) > Math.abs(sAxisProj)) {
       pointer.intent = 'pivot';
     } else {
       pointer.intent = 'slide';
@@ -966,9 +1138,26 @@ canvas.addEventListener('pointermove', (ev) => {
 });
 
 function endPointer(ev: PointerEvent, cancelled: boolean): void {
+  activePointers.delete(ev.pointerId);
+  if (ignoredPointers.delete(ev.pointerId)) return;
+  if (pinch && pinch.ids.includes(ev.pointerId)) {
+    // Remaining finger is parked until it lifts — no jump into pan/drag.
+    const other = pinch.ids.find((id) => id !== ev.pointerId);
+    if (other !== undefined) ignoredPointers.add(other);
+    pinch = null;
+    announce(`Zoom ${Math.round(view.zoom * 100)}%.`);
+    return;
+  }
+  if (panDrag && ev.pointerId === panDrag.id) {
+    const wasTap = !panDrag.moved;
+    panDrag = null;
+    if (wasTap && !cancelled) noteTap(toScreen(ev));
+    return;
+  }
   if (!pointer || ev.pointerId !== pointer.id) return;
   const wasDragging = pointer.dragging;
   pointer = null;
+  if (!wasDragging && !cancelled) noteTap(toScreen(ev));
   // Releasing before clear/foul settles the stick back — no penalty.
   // pointercancel (OS interrupt) never penalizes either.
   if (wasDragging && !state.gameOver) {
@@ -978,6 +1167,26 @@ function endPointer(ev: PointerEvent, cancelled: boolean): void {
 }
 canvas.addEventListener('pointerup', (ev) => endPointer(ev, false));
 canvas.addEventListener('pointercancel', (ev) => endPointer(ev, true));
+
+canvas.addEventListener(
+  'wheel',
+  (ev) => {
+    ev.preventDefault();
+    if (state.anim) return;
+    const rect = canvas.getBoundingClientRect();
+    const screenPt = {
+      x: ((ev.clientX - rect.left) / rect.width) * 100,
+      y: ((ev.clientY - rect.top) / rect.height) * 100,
+    };
+    view = zoomAt(view, screenPt, Math.exp(-ev.deltaY * 0.0015));
+    draw();
+  },
+  { passive: false },
+);
+
+$('tiltBtn').addEventListener('click', () => setTilt(!tilted));
+$('focusBtn').addEventListener('click', focusSelected);
+$('resetViewBtn').addEventListener('click', () => resetView());
 
 $('cycleBtn').addEventListener('click', () => {
   if (state.gameOver) return;
@@ -1183,6 +1392,18 @@ canvas.addEventListener('keydown', (ev) => {
   } else if (['1', '2', '3', '4'].includes(ev.key)) {
     const chips: Chip[] = ['auto', 'slide', 'pivot', 'lift'];
     $(CHIP_BUTTONS[chips[Number(ev.key) - 1]]).click();
+  } else if (ev.key === '+' || ev.key === '=') {
+    view = zoomAt(view, { x: 50, y: 50 }, 1.25);
+    announce(`Zoom ${Math.round(view.zoom * 100)}%.`);
+    draw();
+  } else if (ev.key === '-') {
+    view = zoomAt(view, { x: 50, y: 50 }, 0.8);
+    announce(`Zoom ${Math.round(view.zoom * 100)}%.`);
+    draw();
+  } else if (ev.key === '0') {
+    resetView();
+  } else if (key === 't') {
+    setTilt(!tilted);
   } else if (ev.key === 'Escape') {
     cancelPose();
   }
@@ -1216,6 +1437,7 @@ resize();
     pryArmed: state.pryArmed,
     pryUsesUsed: state.pryUsesUsed,
     unlocked: unlockedLevel(),
+    view: { ...view, tilted },
     animating: state.anim !== null,
     animKind: state.anim?.kind ?? null,
     sticks: state.sticks.map((s) => ({ ...s })),
