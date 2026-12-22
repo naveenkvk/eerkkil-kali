@@ -24,13 +24,15 @@ import { heightAt, restPose, type Pose, type Stick } from './types';
  * "moved" — anangi! — and the turn ends.
  */
 export const FOUL_THRESHOLD = 2.0;
-// Raised 0.10 -> 0.16 after v2 playtest (Dec 21, 2026): at 0.10, pulling
+// Raised 0.10 -> 0.18 after v2 playtest (Dec 21, 2026): at 0.10, pulling
 // an under-stick toward an over-crossing near its top end dragged that
 // stick along nearly the whole length yet stayed under even the L1 budget
-// (disp ~2.04 vs 2.6) and collected. Dragging against a stick resting on
-// top must foul; direction/order (take the top stick first, or pull so the
-// crossing exits the near end) is the decision.
-const RATE_ABOVE = 0.16;
+// (disp ~2.04 vs 2.6) and collected; Hermes' Relay QA then showed 0.16
+// still let a crossing at s=+5 traverse ~20 units at disp 2.58 < 2.6.
+// At 0.18, dragging an under-stick through an over-crossing at s>=+5
+// fouls on every level. Direction/order (take the top stick first, or
+// pull so the crossing exits the near end) is the decision.
+const RATE_ABOVE = 0.18;
 // Raised 0.05 -> 0.08 in v1 (Dots balance review): below-crossings must drag
 // enough that direction and order stay real decisions.
 const RATE_BELOW = 0.08;

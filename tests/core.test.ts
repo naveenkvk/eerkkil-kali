@@ -137,7 +137,7 @@ describe('slide extraction (v1 behavior preserved)', () => {
 
   it('level foul budget is honored (same drag, L1 forgiving vs L5 strict)', () => {
     const target = stick({ id: 0, z: 0 });
-    const crosser = stick({ id: 1, cx: 53, angle: Math.PI / 2, z: 1 });
+    const crosser = stick({ id: 1, cx: 51, angle: Math.PI / 2, z: 1 });
     const sticks = [target, crosser];
     const pose = { ...restPose(target), cx: target.cx + 30 };
     const l1 = evaluatePose(target, sticks, pose, { foulBudget: levelDef(1).foulBudget });
@@ -309,6 +309,23 @@ describe('v2 playtest regressions (Dec 21, 2026)', () => {
     });
     expect(ev.foulId).toBe(1);
     expect(ev.clear).toBe(false);
+  });
+
+  it('pulling toward an over-crossing at s=+5 fouls on L1 (Hermes Relay QA counterexample)', () => {
+    const target = stick({ id: 0, z: 0 });
+    const above = stick({ id: 1, cx: 55, angle: Math.PI / 2, z: 5 }); // crossing at s=+5
+    const sticks = [target, above];
+    const ev = evaluatePose(target, sticks, { ...restPose(target), cx: 85 }, {
+      foulBudget: levelDef(1).foulBudget,
+    });
+    expect(ev.foulId).toBe(1);
+    expect(ev.clear).toBe(false);
+    // The opposite direction (crossing exits the near end) stays safe.
+    const away = evaluatePose(target, sticks, { ...restPose(target), cx: 15 }, {
+      foulBudget: levelDef(1).foulBudget,
+    });
+    expect(away.foulId).toBeNull();
+    expect(away.clear).toBe(true);
   });
 
   it('lifting an under-stick up through an over-crossing fouls before it clears', () => {
